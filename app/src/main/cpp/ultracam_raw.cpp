@@ -356,7 +356,8 @@ static void writeTag(FILE* f, uint16_t tag, uint16_t type, uint32_t count, uint3
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_avx_s21ultracam_NativeRawEngine_rawWriteLinearDng(
-    JNIEnv* env, jobject, jstring filePath, jint exifOrientation
+    JNIEnv* env, jobject, jstring filePath, jint exifOrientation,
+    jintArray cmNumArr, jintArray cmDenArr
 ) {
     std::lock_guard<std::mutex> lock(gRawMutex);
     const char* path = env->GetStringUTFChars(filePath, nullptr);
@@ -366,16 +367,35 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawWriteLinearDng(
 
     const uint32_t w = static_cast<uint32_t>(gRaw.outW);
     const uint32_t h = static_cast<uint32_t>(gRaw.outH);
-    const uint32_t numTags = 13;
+    const size_t count = static_cast<size_t>(w) * h;
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+
+    // Auto-exposure calibration so Linear DNG thumbnail looks naturally bright in Gallery & Lightroom
+    std::vector<float> samples;
+    samples.reserve(count / 64 + 16);
+    for (size_t i = 0; i < count; i += 64) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        samples.push_back(0.299f * r + 0.587f * g + 0.114f * b);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float gain = std::clamp(0.85f / std::max(0.04f, pWhite - blackSub), 1.0f, 10.0f);
+
+    const uint32_t numTags = 14;
     const uint32_t ifdOffset = 8;
     const uint32_t afterIfd = ifdOffset + 2 + numTags * 12 + 4;
-    const uint32_t bitsOffset = afterIfd;               // 3 x uint16 = 6 bytes (+2 pad)
+    const uint32_t bitsOffset = afterIfd;               // 3 x uint16 + 2 pad = 8 bytes
     const uint32_t neutralOffset = bitsOffset + 8;      // 3 x RATIONAL = 24 bytes
     const uint32_t matrixOffset = neutralOffset + 24;   // 9 x SRATIONAL = 72 bytes
     const uint32_t stripOffset = matrixOffset + 72;
     const uint32_t stripBytes = w * h * 6;
 
-    // TIFF little-endian header
     fputs("II", f);
     writeU16(f, 42);
     writeU32(f, ifdOffset);
@@ -388,35 +408,45 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawWriteLinearDng(
     writeTag(f, 259, 3, 1, 1);               // Compression = None
     writeTag(f, 262, 3, 1, 34892);           // PhotometricInterpretation = LinearRaw
     writeTag(f, 273, 4, 1, stripOffset);     // StripOffsets
-    writeTag(f, 274, 3, 1, static_cast<uint32_t>(exifOrientation)); // Orientation
+    writeTag(f, 274, 3, 1, static_cast<uint32_t>(exifOrientation));
     writeTag(f, 277, 3, 1, 3);               // SamplesPerPixel = 3
     writeTag(f, 278, 4, 1, h);               // RowsPerStrip
     writeTag(f, 279, 4, 1, stripBytes);      // StripByteCounts
     writeTag(f, 50706, 1, 4, 0x00000401u);   // DNGVersion 1.4.0.0
-    writeTag(f, 50721, 10, 9, matrixOffset); // ColorMatrix1 (sRGB D65 identity approx)
-    writeU32(f, 0);                          // NextIFD = 0
+    writeTag(f, 50721, 10, 9, matrixOffset); // ColorMatrix1 (real sensor transform)
+    writeTag(f, 50728, 5, 3, neutralOffset); // AsShotNeutral (1,1,1 since WB already applied)
+    writeU32(f, 0);
 
-    // BitsPerSample: 16,16,16 + pad
     writeU16(f, 16); writeU16(f, 16); writeU16(f, 16); writeU16(f, 0);
 
-    // Neutral placeholder (24 bytes)
+    // AsShotNeutral = (1, 1, 1) because live WB gains are already baked cleanly
     for (int i = 0; i < 3; ++i) { writeU32(f, 1000); writeU32(f, 1000); }
 
-    // Identity ColorMatrix1 (9 SRATIONALs)
-    const int32_t cm[9] = { 1000, 0, 0,  0, 1000, 0,  0, 0, 1000 };
-    for (int i = 0; i < 9; ++i) { writeU32(f, static_cast<uint32_t>(cm[i])); writeU32(f, 1000); }
+    // Write real ColorMatrix1 from CameraCharacteristics.SENSOR_COLOR_TRANSFORM1
+    int32_t cmNum[9] = { 1000, 0, 0,  0, 1000, 0,  0, 0, 1000 };
+    int32_t cmDen[9] = { 1000, 1000, 1000,  1000, 1000, 1000,  1000, 1000, 1000 };
+    if (cmNumArr && cmDenArr && env->GetArrayLength(cmNumArr) >= 9 && env->GetArrayLength(cmDenArr) >= 9) {
+        env->GetIntArrayRegion(cmNumArr, 0, 9, cmNum);
+        env->GetIntArrayRegion(cmDenArr, 0, 9, cmDen);
+    }
+    for (int i = 0; i < 9; ++i) {
+        int32_t d = cmDen[i] == 0 ? 1 : cmDen[i];
+        writeU32(f, static_cast<uint32_t>(cmNum[i]));
+        writeU32(f, static_cast<uint32_t>(d));
+    }
 
-    // Write 16-bit Linear RGB pixels row by row
     std::vector<uint16_t> rowBuf(w * 3);
-    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
     for (uint32_t y = 0; y < h; ++y) {
         size_t base = static_cast<size_t>(y) * w;
         for (uint32_t x = 0; x < w; ++x) {
             size_t i = base + x;
             float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
-            rowBuf[x * 3 + 0] = static_cast<uint16_t>(clampf01(gRaw.accR[i] * inv * gR) * 65535.0f + 0.5f);
-            rowBuf[x * 3 + 1] = static_cast<uint16_t>(clampf01(gRaw.accG[i] * inv * gG) * 65535.0f + 0.5f);
-            rowBuf[x * 3 + 2] = static_cast<uint16_t>(clampf01(gRaw.accB[i] * inv * gB) * 65535.0f + 0.5f);
+            float r = std::max(0.0f, gRaw.accR[i] * inv * gR - blackSub) * gain;
+            float g = std::max(0.0f, gRaw.accG[i] * inv * gG - blackSub) * gain;
+            float b = std::max(0.0f, gRaw.accB[i] * inv * gB - blackSub) * gain;
+            rowBuf[x * 3 + 0] = static_cast<uint16_t>(clampf01(r) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 1] = static_cast<uint16_t>(clampf01(g) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 2] = static_cast<uint16_t>(clampf01(b) * 65535.0f + 0.5f);
         }
         fwrite(rowBuf.data(), sizeof(uint16_t), w * 3, f);
     }
