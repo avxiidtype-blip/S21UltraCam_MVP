@@ -459,3 +459,64 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawClear(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gRawMutex);
     gRaw = RawStackState();
 }
+
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
+    JNIEnv* env, jobject, jintArray outPixels, jint dstW, jint dstH
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    const int ow = gRaw.outW, oh = gRaw.outH;
+    const size_t dstCount = static_cast<size_t>(dstW) * dstH;
+    std::vector<uint32_t> out(dstCount);
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+
+    // Sample percentiles from full accumulated buffer
+    const size_t fullCount = static_cast<size_t>(ow) * oh;
+    std::vector<float> samples;
+    samples.reserve(fullCount / 128 + 16);
+    for (size_t i = 0; i < fullCount; i += 128) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        samples.push_back(0.299f * r + 0.587f * g + 0.114f * b);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
+    float pMed   = n > 0 ? samples[n / 2] : 0.2f;
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float gain = std::clamp(0.88f / std::max(0.04f, pWhite - blackSub), 1.0f, 14.0f);
+    if (pMed * gain < 0.14f) gain = std::min(14.0f, gain * 1.6f);
+
+    const float sx = static_cast<float>(ow) / static_cast<float>(dstW);
+    const float sy = static_cast<float>(oh) / static_cast<float>(dstH);
+
+    rawRunStrips(dstH, [&](int y0, int y1) {
+        auto tone = [](float x) {
+            float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+            return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
+        };
+        for (int dy = y0; dy < y1; ++dy) {
+            int srcY = std::min(oh - 1, static_cast<int>(dy * sy));
+            size_t sRow = static_cast<size_t>(srcY) * ow;
+            size_t dRow = static_cast<size_t>(dy) * dstW;
+            for (int dx = 0; dx < dstW; ++dx) {
+                int srcX = std::min(ow - 1, static_cast<int>(dx * sx));
+                size_t si = sRow + srcX;
+                float inv = 1.0f / std::max(gRaw.accW[si], 1e-4f);
+                float r = std::max(0.0f, gRaw.accR[si] * inv * gR - blackSub) * gain;
+                float g = std::max(0.0f, gRaw.accG[si] * inv * gG - blackSub) * gain;
+                float b = std::max(0.0f, gRaw.accB[si] * inv * gB - blackSub) * gain;
+                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                r = std::max(0.0f, lum + (r - lum) * 1.18f);
+                g = std::max(0.0f, lum + (g - lum) * 1.18f);
+                b = std::max(0.0f, lum + (b - lum) * 1.18f);
+                out[dRow + dx] = (0xFFu << 24) | (tone(r) << 16) | (tone(g) << 8) | tone(b);
+            }
+        }
+    });
+    env->SetIntArrayRegion(outPixels, 0, static_cast<jsize>(dstCount), reinterpret_cast<const jint*>(out.data()));
+}
