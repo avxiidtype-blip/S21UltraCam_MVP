@@ -73,6 +73,9 @@ class Camera2Controller(
     @Volatile private var liveIso: Int = 200
     @Volatile private var liveShutterNs: Long = 16_000_000L
     @Volatile private var liveFocusDiopters: Float = 0f
+    @Volatile private var liveWbR: Float = 1.9f
+    @Volatile private var liveWbG: Float = 1.0f
+    @Volatile private var liveWbB: Float = 1.6f
     private var lastScenePushMs = 0L
     @Volatile private var waitingForAfLock = false
 
@@ -96,6 +99,11 @@ class Camera2Controller(
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { liveIso = it }
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { liveShutterNs = it }
+            result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { gains ->
+                liveWbR = gains.red.coerceIn(1.0f, 3.5f)
+                liveWbG = ((gains.greenEven + gains.greenOdd) * 0.5f).coerceIn(0.8f, 1.5f)
+                liveWbB = gains.blue.coerceIn(1.0f, 3.5f)
+            }
             result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d ->
                 liveFocusDiopters = d
                 val now = System.currentTimeMillis()
@@ -393,7 +401,7 @@ class Camera2Controller(
                         NativeRawEngine.rawInit(
                             rawSize.width, rawSize.height, sr, cfa,
                             blArr[0], blArr[1], blArr[2], blArr[3], wl,
-                            1.9f, 1.0f, 1.6f
+                            liveWbR, liveWbG, liveWbB
                         )
                         val nFrames = if (nightMode) maxOf(prefs.indigoFrameCount, 16) else prefs.indigoFrameCount
                         indigoTargetFrames = nFrames
@@ -403,7 +411,7 @@ class Camera2Controller(
                         val baseIso = liveIso.coerceIn(isoRange.lower, isoRange.upper)
                         val baseNs = liveShutterNs.coerceIn(shutterRange.lower, shutterRange.upper)
                         val capNs = if (stabilityLevel == StabilityLevel.SHAKE) 40_000_000L else 120_000_000L
-                        val underNs = (baseNs * 0.65f).toLong().coerceIn(shutterRange.lower, minOf(shutterRange.upper, capNs))
+                        val underNs = (baseNs * (if (nightMode) 1.15f else 0.85f)).toLong().coerceIn(shutterRange.lower, minOf(shutterRange.upper, capNs))
                         repeat(nFrames) {
                             reqs.add(camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                                 addTarget(rawReader!!.surface)
@@ -574,12 +582,27 @@ class Camera2Controller(
                     else -> ExifInterface.ORIENTATION_NORMAL
                 }
 
+                var dngMbText = ""
                 if (prefs.saveLinearDng) {
                     onProgress(70, "Запись Linear DNG")
-                    val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "S21UltraCam/RAW")
-                    dir.mkdirs()
-                    val dngFile = java.io.File(dir, "INDIGO_${timestamp()}_ID${lens.id}_${ow}x${oh}.dng")
-                    NativeRawEngine.rawWriteLinearDng(dngFile.absolutePath, exifOri)
+                    val tmpFile = java.io.File(context.cacheDir, "indigo_tmp.dng")
+                    if (NativeRawEngine.rawWriteLinearDng(tmpFile.absolutePath, exifOri) && tmpFile.exists()) {
+                        val sizeMb = tmpFile.length() / (1024f * 1024f)
+                        dngMbText = String.format(" • DNG %.0fMB", sizeMb)
+                        val dngName = "INDIGO_${timestamp()}_ID${lens.id}_${ow}x${oh}.dng"
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, dngName)
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam/RAW")
+                        }
+                        val dngUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        if (dngUri != null) {
+                            context.contentResolver.openOutputStream(dngUri)?.use { out ->
+                                tmpFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                        }
+                        tmpFile.delete()
+                    }
                 }
 
                 onProgress(80, "Стиль и финал")
@@ -623,7 +646,7 @@ class Camera2Controller(
                 bmp.recycle()
                 val uri = saveJpeg(outBytes, lens.id, "INDIGO_${indigoTargetFrames}x")
                 onProgressDone()
-                if (uri != null) onPhotoSaved(uri, "Готово (${ow}×${oh})") else onStatus("Ошибка сохр.")
+                if (uri != null) onPhotoSaved(uri, "Готово (${ow}×${oh})$dngMbText") else onStatus("Ошибка сохр.")
             } catch (_: Exception) {
                 NativeRawEngine.rawClear()
                 onProgressDone()
