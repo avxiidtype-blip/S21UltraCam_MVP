@@ -1,0 +1,10 @@
+<resources>
+    <color name="bg_black">#FF000000</color>
+    <color name="surface_dark">#CC1A1A1D</color>
+    <color name="surface_pill">#B31C1C20</color>
+    <color name="accent_gold">#FFF5C542</color>
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#B3FFFFFF</color>
+    <color name="text_disabled">#55FFFFFF</color>
+    <color name="stroke_subtle">#33FFFFFF</color>
+</resources>
