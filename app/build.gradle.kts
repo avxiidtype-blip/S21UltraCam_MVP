@@ -11,8 +11,8 @@ android {
         applicationId = "com.samsung.android.scan3d"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7.0-velvet-raw"
+        versionCode = 9
+        versionName = "0.9.0-rawfix-ai"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -53,4 +53,5 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.activity:activity-ktx:1.9.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
 }
