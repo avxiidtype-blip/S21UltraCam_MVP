@@ -36,6 +36,7 @@ import kotlin.math.abs
 class Camera2Controller(
     private val context: Context,
     private val textureView: TextureView,
+    private val prefs: CameraPrefs,
     private val onProgress: (Int, String) -> Unit,
     private val onProgressDone: () -> Unit,
     private val onStatus: (String) -> Unit,
@@ -64,17 +65,9 @@ class Camera2Controller(
     private var shutterRange: Range<Long> = Range(100_000L, 1_000_000_000L)
     private var minFocusDist: Float = 0f
     private var supportsOis: Boolean = false
+    private var openToken = 0
 
-    // Runtime controls
-    var ispMode: IspMode = IspMode.LEICA
-    var adaptiveHdr: Boolean = true
     var nightMode: Boolean = false
-    var dehaze: Boolean = true
-    var smartDenoise: Boolean = true
-    var rawOnlyMode: Boolean = false
-    var saveRawToo: Boolean = false
-    var watermarkStyle: WatermarkStyle = WatermarkStyle.CLASSIC
-    var watermarkSignature: String = "Shot on AvX"
     var digitalZoom: Float = 1.0f
     var manualIso: Int? = null
     var manualShutterNs: Long? = null
@@ -118,7 +111,7 @@ class Camera2Controller(
         val session = captureSession ?: return
         val chars = currentChars ?: return
         try {
-            applyExposureAndFocus(builder, chars)
+            applyExposureAndFocus(builder)
             applyZoomCrop(builder, chars)
             applyStabilization(builder)
             session.setRepeatingRequest(builder.build(), null, bgHandler)
@@ -130,21 +123,15 @@ class Camera2Controller(
         applyPreviewSettings()
     }
 
-    /** Fix vertical preview stretching on TextureView with center-crop aspect matrix. */
     fun updatePreviewTransform(viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0) return
-        val bufW = currentPreviewSize.height.toFloat() // portrait rotated buffer
+        val bufW = currentPreviewSize.height.toFloat()
         val bufH = currentPreviewSize.width.toFloat()
         val viewRatio = viewW.toFloat() / viewH.toFloat()
         val bufRatio = bufW / bufH
         val matrix = Matrix()
-        var scaleX = 1f
-        var scaleY = 1f
-        if (bufRatio > viewRatio) {
-            scaleX = bufRatio / viewRatio
-        } else {
-            scaleY = viewRatio / bufRatio
-        }
+        var scaleX = 1f; var scaleY = 1f
+        if (bufRatio > viewRatio) scaleX = bufRatio / viewRatio else scaleY = viewRatio / bufRatio
         matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
         textureView.post { textureView.setTransform(matrix) }
     }
@@ -153,8 +140,10 @@ class Camera2Controller(
     fun openLens(lens: CameraLensInfo) {
         startBackground()
         val handler = bgHandler ?: return
+        val myToken = ++openToken
 
         handler.post {
+            if (myToken != openToken) return@post
             closeCameraInternal()
             if (!textureView.isAvailable) return@post
 
@@ -164,7 +153,10 @@ class Camera2Controller(
             var acquired = false
             try {
                 acquired = openCloseLock.tryAcquire(2500, TimeUnit.MILLISECONDS)
-                if (!acquired) { onStatus("BUSY"); return@post }
+                if (!acquired || myToken != openToken) {
+                    if (acquired) openCloseLock.release()
+                    return@post
+                }
 
                 val chars = manager.getCameraCharacteristics(lens.id)
                 currentChars = chars
@@ -176,34 +168,34 @@ class Camera2Controller(
                 supportsOis = oisModes?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
                 evOffsetSteps = 0
 
-                onStatus("OPEN ${lens.id}")
+                onStatus("Открытие ID ${lens.id}...")
                 manager.openCamera(lens.id, object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
                         openCloseLock.release()
+                        if (myToken != openToken) { camera.close(); return }
                         cameraDevice = camera
-                        createCaptureSession()
+                        createCaptureSession(myToken)
                     }
                     override fun onDisconnected(camera: CameraDevice) {
-                        openCloseLock.release()
-                        camera.close()
-                        cameraDevice = null
-                        onStatus("DISC")
+                        openCloseLock.release(); camera.close()
+                        if (cameraDevice === camera) cameraDevice = null
+                        onStatus("Отключено")
                     }
                     override fun onError(camera: CameraDevice, error: Int) {
-                        openCloseLock.release()
-                        camera.close()
-                        cameraDevice = null
-                        onStatus("ERR $error")
+                        openCloseLock.release(); camera.close()
+                        if (cameraDevice === camera) cameraDevice = null
+                        onStatus("Ошибка $error")
                     }
                 }, handler)
             } catch (_: Exception) {
                 if (acquired) openCloseLock.release()
-                onStatus("OPEN ERR")
+                onStatus("Ошибка открытия")
             }
         }
     }
 
-    private fun createCaptureSession() {
+    private fun createCaptureSession(myToken: Int) {
+        if (myToken != openToken) return
         val camera = cameraDevice ?: return
         val chars = currentChars ?: return
         val handler = bgHandler ?: return
@@ -236,47 +228,48 @@ class Camera2Controller(
                     val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
                     val buf = img.planes[0].buffer
                     val bytes = ByteArray(buf.remaining())
-                    buf.get(bytes)
-                    img.close()
+                    buf.get(bytes); img.close()
 
-                    if (rawOnlyMode) return@setOnImageAvailableListener
+                    if (prefs.rawOnlyMode) return@setOnImageAvailableListener
                     val bmp = ImageProcessor.decodeUpright(bytes) ?: return@setOnImageAvailableListener
                     val toProcess: List<Bitmap>?
-                    val got: Int
-                    val exp: Int
+                    val got: Int; val exp: Int
                     synchronized(burstLock) {
                         burstFrames.add(bmp)
-                        got = burstFrames.size
-                        exp = expectedBurstCount
+                        got = burstFrames.size; exp = expectedBurstCount
                         if (got >= exp) {
-                            toProcess = burstFrames.toList()
-                            burstFrames.clear()
-                        } else {
-                            toProcess = null
-                        }
+                            toProcess = burstFrames.toList(); burstFrames.clear()
+                        } else toProcess = null
                     }
 
                     if (toProcess == null) {
-                        val pct = 5 + ((got.toFloat() / exp) * 25f).toInt()
-                        onProgress(pct, "Кадр $got / $exp")
+                        onProgress(5 + ((got.toFloat() / exp) * 25f).toInt(), "Кадр $got / $exp")
                     } else {
                         val lensId = lens.id
+                        val style = IspMode.entries[prefs.styleIndex]
                         val cfg = ProcessConfig(
-                            mode = ispMode,
-                            adaptiveHdr = adaptiveHdr,
+                            mode = style,
+                            adaptiveHdr = prefs.adaptiveHdr,
                             nightMode = nightMode,
-                            dehaze = dehaze,
-                            smartDenoise = smartDenoise,
-                            watermarkStyle = watermarkStyle,
-                            watermarkSignature = watermarkSignature,
+                            dehaze = prefs.dehazeOn,
+                            smartDenoise = prefs.smartDenoise,
+                            watermarkStyle = WatermarkStyle.entries[prefs.watermarkIndex],
+                            watermarkSignature = prefs.watermarkSignature,
                             lensId = lensId,
                             isoUsed = lastIsoUsed,
-                            shutterNs = lastShutterUsed
+                            shutterNs = lastShutterUsed,
+                            accentColor = prefs.accentColor,
+                            warmth = prefs.warmth,
+                            contrast = prefs.contrast,
+                            saturation = prefs.saturation,
+                            dehazeLevel = prefs.dehazeLevel,
+                            denoiseLevel = prefs.denoiseLevel,
+                            sharpenLevel = prefs.sharpenLevel,
+                            vignetteLevel = prefs.vignetteLevel,
+                            grainLevel = prefs.grainLevel
                         )
                         processingExecutor.execute {
-                            val resultBytes = ImageProcessor.processFrames(toProcess, cfg) { pct, lbl ->
-                                onProgress(pct, lbl)
-                            }
+                            val resultBytes = ImageProcessor.processFrames(toProcess, cfg) { pct, lbl -> onProgress(pct, lbl) }
                             toProcess.forEach { if (!it.isRecycled) it.recycle() }
                             val tag = cfg.mode.label.replace("/", "") + if (cfg.nightMode) "_NIGHT" else ""
                             val uri = saveJpeg(resultBytes, lensId, tag)
@@ -288,11 +281,9 @@ class Camera2Controller(
             }
 
             val outputs = mutableListOf<Surface>(previewSurface, jpegReader!!.surface)
-            rawReader?.close()
-            rawReader = null
+            rawReader?.close(); rawReader = null
             if (lens.supportsRaw && !lens.isFront) {
-                val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
-                val rawSize = rawSizes?.maxByOrNull { it.width * it.height }
+                val rawSize = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width * it.height }
                 if (rawSize != null) {
                     rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
                         setOnImageAvailableListener({ reader ->
@@ -308,7 +299,7 @@ class Camera2Controller(
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(previewSurface)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                applyExposureAndFocus(this, chars)
+                applyExposureAndFocus(this)
                 applyZoomCrop(this, chars)
                 applyStabilization(this)
             }
@@ -316,32 +307,25 @@ class Camera2Controller(
 
             val callback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
-                    if (cameraDevice == null) return
+                    if (cameraDevice == null || myToken != openToken) return
                     captureSession = session
                     try {
                         session.setRepeatingRequest(builder.build(), null, handler)
-                        onStatus(if (supportsOis) "OIS ВКЛ" else "Готово")
-                    } catch (_: Exception) {
-                        onStatus("PREV ERR")
-                    }
+                        onStatus(if (supportsOis) "OIS ВКЛ · Готово" else "Готово")
+                    } catch (_: Exception) { onStatus("PREV ERR") }
                 }
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    onStatus("CFG FAIL")
-                }
+                override fun onConfigureFailed(session: CameraCaptureSession) { onStatus("CFG FAIL") }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val configs = outputs.map { OutputConfiguration(it) }
                 camera.createCaptureSession(
-                    SessionConfiguration(SessionConfiguration.SESSION_REGULAR, configs, sessionExecutor, callback)
+                    SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs.map { OutputConfiguration(it) }, sessionExecutor, callback)
                 )
             } else {
                 @Suppress("DEPRECATION")
                 camera.createCaptureSession(outputs, callback, handler)
             }
-        } catch (_: Exception) {
-            onStatus("CFG ERR")
-        }
+        } catch (_: Exception) { onStatus("CFG ERR") }
     }
 
     fun takePhoto(displayRotationDegrees: Int) {
@@ -356,32 +340,30 @@ class Camera2Controller(
                 val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 lastOrientation = (sensorOrientation - displayRotationDegrees + 360) % 360
 
-                if (rawOnlyMode && rawReader != null) {
+                if (prefs.rawOnlyMode && rawReader != null) {
                     onProgress(40, "Съёмка RAW DNG")
                     val b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(rawReader!!.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyExposureAndFocus(this, chars)
+                        applyExposureAndFocus(this)
                         applyStabilization(this)
                     }
                     session.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
                             lastIsoUsed = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
                             lastShutterUsed = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
-                            pendingRawResult = res
-                            tryFlushDng()
-                            onProgressDone()
-                            onStatus("DNG готов")
+                            pendingRawResult = res; tryFlushDng(); onProgressDone(); onStatus("DNG сохранён")
                         }
                     }, handler)
                     return@post
                 }
 
+                val targetFrames = prefs.burstFrames
                 val burstCount = when {
-                    nightMode && stabilityLevel == StabilityLevel.STABLE -> 6
-                    nightMode -> 4
-                    adaptiveHdr && stabilityLevel == StabilityLevel.SHAKE -> 3
-                    adaptiveHdr -> 4
+                    nightMode && stabilityLevel == StabilityLevel.STABLE -> maxOf(targetFrames, 6)
+                    nightMode -> minOf(targetFrames, 4)
+                    prefs.adaptiveHdr && stabilityLevel == StabilityLevel.SHAKE -> minOf(targetFrames, 3)
+                    prefs.adaptiveHdr -> targetFrames
                     else -> 1
                 }
 
@@ -394,25 +376,22 @@ class Camera2Controller(
                 val evOffsets = when {
                     manualIso != null || manualShutterNs != null -> List(burstCount) { 0 }
                     nightMode -> List(burstCount) { if (it == 0) 0 else 1 }
-                    adaptiveHdr && burstCount >= 3 -> listOf(0, -2, -1, 1).take(burstCount)
+                    prefs.adaptiveHdr && burstCount >= 3 -> listOf(0, -2, -1, 1, 0, -1).take(burstCount)
                     else -> List(burstCount) { 0 }
                 }
 
                 val requests = mutableListOf<CaptureRequest>()
                 for (idx in 0 until burstCount) {
-                    val b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    requests.add(camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(jpegSurface)
-                        if (idx == 0 && saveRawToo && rawReader != null) {
-                            addTarget(rawReader!!.surface)
-                        }
+                        if (idx == 0 && prefs.saveRawToo && rawReader != null) addTarget(rawReader!!.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyExposureAndFocus(this, chars, evDelta = evOffsets[idx])
+                        applyExposureAndFocus(this, evDelta = evOffsets[idx])
                         applyZoomCrop(this, chars)
                         applyStabilization(this)
                         set(CaptureRequest.JPEG_ORIENTATION, lastOrientation)
                         set(CaptureRequest.JPEG_QUALITY, 97.toByte())
-                    }
-                    requests.add(b.build())
+                    }.build())
                 }
 
                 onProgress(5, "Кадр 0 / $burstCount")
@@ -420,17 +399,13 @@ class Camera2Controller(
                     override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
                         lastIsoUsed = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
                         lastShutterUsed = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
-                        if (saveRawToo && pendingRawResult == null) {
-                            pendingRawResult = res
-                            tryFlushDng()
-                        }
+                        if (prefs.saveRawToo && pendingRawResult == null) { pendingRawResult = res; tryFlushDng() }
                     }
                 }
                 if (requests.size == 1) session.capture(requests[0], cb, handler)
                 else session.captureBurst(requests, cb, handler)
             } catch (_: Exception) {
-                onProgressDone()
-                onStatus("CAP ERR")
+                onProgressDone(); onStatus("CAP ERR")
             }
         }
     }
@@ -441,9 +416,8 @@ class Camera2Controller(
         }
     }
 
-    private fun applyExposureAndFocus(builder: CaptureRequest.Builder, chars: CameraCharacteristics, evDelta: Int = 0) {
-        val mIso = manualIso
-        val mShutter = manualShutterNs
+    private fun applyExposureAndFocus(builder: CaptureRequest.Builder, evDelta: Int = 0) {
+        val mIso = manualIso; val mShutter = manualShutterNs
         if (mIso != null || mShutter != null) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, (mIso ?: 200).coerceIn(isoRange.lower, isoRange.upper))
@@ -452,7 +426,6 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, (evOffsetSteps + evDelta).coerceIn(evRange.lower, evRange.upper))
         }
-
         val mf = manualFocusDist
         if (mf != null && minFocusDist > 0f) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -467,33 +440,19 @@ class Camera2Controller(
         val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4f
         val z = digitalZoom.coerceIn(1f, maxZoom)
         if (z <= 1.01f) { builder.set(CaptureRequest.SCALER_CROP_REGION, active); return }
-        val cw = (active.width() / z).toInt()
-        val ch = (active.height() / z).toInt()
-        val left = (active.width() - cw) / 2
-        val top = (active.height() - ch) / 2
-        builder.set(CaptureRequest.SCALER_CROP_REGION, Rect(left, top, left + cw, top + ch))
+        val cw = (active.width() / z).toInt(); val ch = (active.height() / z).toInt()
+        builder.set(CaptureRequest.SCALER_CROP_REGION, Rect((active.width() - cw) / 2, (active.height() - ch) / 2, (active.width() + cw) / 2, (active.height() + ch) / 2))
     }
 
     fun triggerFocus(normX: Float, normY: Float) {
-        val builder = previewRequestBuilder ?: return
-        val session = captureSession ?: return
-        val chars = currentChars ?: return
-        val handler = bgHandler ?: return
+        val builder = previewRequestBuilder ?: return; val session = captureSession ?: return
+        val chars = currentChars ?: return; val handler = bgHandler ?: return
         if (manualFocusDist != null) return
-
         val rect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val cx = (normY * rect.width()).toInt().coerceIn(0, rect.width() - 1)
         val cy = ((1f - normX) * rect.height()).toInt().coerceIn(0, rect.height() - 1)
         val half = 150
-        val metering = arrayOf(
-            MeteringRectangle(
-                (cx - half).coerceAtLeast(rect.left),
-                (cy - half).coerceAtLeast(rect.top),
-                (half * 2).coerceAtMost(rect.width()),
-                (half * 2).coerceAtMost(rect.height()),
-                1000
-            )
-        )
+        val metering = arrayOf(MeteringRectangle((cx - half).coerceAtLeast(rect.left), (cy - half).coerceAtLeast(rect.top), (half * 2).coerceAtMost(rect.width()), (half * 2).coerceAtMost(rect.height()), 1000))
         try {
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, metering)
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, metering)
@@ -505,15 +464,11 @@ class Camera2Controller(
     }
 
     private fun tryFlushDng() {
-        val img = pendingRawImage ?: return
-        val res = pendingRawResult ?: return
-        val chars = currentChars ?: return
-        pendingRawImage = null
-        pendingRawResult = null
+        val img = pendingRawImage ?: return; val res = pendingRawResult ?: return; val chars = currentChars ?: return
+        pendingRawImage = null; pendingRawResult = null
         try {
-            val dngName = "ULTRACAM_${timestamp()}_ID${currentLens?.id ?: "x"}.dng"
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, dngName)
+                put(MediaStore.Images.Media.DISPLAY_NAME, "ULTRACAM_${timestamp()}_ID${currentLens?.id ?: "x"}.dng")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam/RAW")
             }
@@ -532,24 +487,19 @@ class Camera2Controller(
                     }
                 }
             }
-        } catch (_: Exception) {} finally {
-            img.close()
-        }
+        } catch (_: Exception) {} finally { img.close() }
     }
 
-    private fun saveJpeg(bytes: ByteArray, lensId: String, mode: String): Uri? {
-        return try {
-            val name = "ULTRACAM_${timestamp()}_ID${lensId}_${mode}.jpg"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam")
-            }
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            uri
-        } catch (_: Exception) { null }
-    }
+    private fun saveJpeg(bytes: ByteArray, lensId: String, mode: String): Uri? = try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "ULTRACAM_${timestamp()}_ID${lensId}_${mode}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+        uri
+    } catch (_: Exception) { null }
 
     private fun timestamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
@@ -567,8 +517,6 @@ class Camera2Controller(
             rawReader?.close(); rawReader = null
             pendingRawImage?.close(); pendingRawImage = null
             pendingRawResult = null
-        } catch (_: Exception) {} finally {
-            openCloseLock.release()
-        }
+        } catch (_: Exception) {} finally { openCloseLock.release() }
     }
 }
