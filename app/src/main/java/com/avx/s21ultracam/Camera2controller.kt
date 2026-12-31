@@ -619,12 +619,26 @@ class Camera2Controller(
                 }
 
                 onProgress(80, "Стиль и финал")
-                val px = IntArray(ow * oh)
-                NativeRawEngine.rawRenderSrgb(px)
+                // Keep JVM heap well below Android 512MB limit:
+                // Full 48MP (8000x6000) is already saved in Linear DNG via native C++ heap!
+                val maxJpgPixels = 16_000_000L
+                val totalPx = ow.toLong() * oh.toLong()
+                val jW: Int
+                val jH: Int
+                if (totalPx > maxJpgPixels) {
+                    val s = kotlin.math.sqrt(maxJpgPixels.toDouble() / totalPx.toDouble())
+                    jW = (ow * s).toInt().coerceAtLeast(1000)
+                    jH = (oh * s).toInt().coerceAtLeast(1000)
+                } else {
+                    jW = ow
+                    jH = oh
+                }
+                val px = IntArray(jW * jH)
+                NativeRawEngine.rawRenderSrgbScaled(px, jW, jH)
                 NativeRawEngine.rawClear()
 
-                var bmp = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
-                bmp.setPixels(px, 0, ow, 0, 0, ow, oh)
+                var bmp = Bitmap.createBitmap(jW, jH, Bitmap.Config.ARGB_8888)
+                bmp.setPixels(px, 0, jW, 0, 0, jW, jH)
                 if (lastOrientation != 0) {
                     val m = Matrix().apply { postRotate(lastOrientation.toFloat()) }
                     val rot = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
