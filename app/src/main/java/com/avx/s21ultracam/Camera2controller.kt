@@ -582,6 +582,11 @@ class Camera2Controller(
                     else -> ExifInterface.ORIENTATION_NORMAL
                 }
 
+                if (prefs.smartDenoise) {
+                    onProgress(67, "Wavelet шумодав (RAW)")
+                    NativeRawEngine.rawApplyVelvetDenoise(prefs.denoiseLevel.toFloat())
+                }
+
                 var dngMbText = ""
                 if (prefs.saveLinearDng) {
                     onProgress(70, "Запись Linear DNG")

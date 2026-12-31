@@ -19,6 +19,7 @@ object NativeRawEngine {
     external fun rawAddFrame(directBuffer: ByteBuffer, rowStrideBytes: Int): Int
     external fun rawGetOutWidth(): Int
     external fun rawGetOutHeight(): Int
+    external fun rawApplyVelvetDenoise(strengthPct: Float)
     external fun rawRenderSrgb(outPixels: IntArray)
     external fun rawRenderSrgbScaled(outPixels: IntArray, dstW: Int, dstH: Int)
     external fun rawWriteLinearDng(filePath: String, exifOrientation: Int, cmNum: IntArray, cmDen: IntArray): Boolean
