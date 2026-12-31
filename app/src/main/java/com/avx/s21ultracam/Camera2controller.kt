@@ -377,14 +377,14 @@ class Camera2Controller(
     }
 
     /** TRUE manual exposure bracketing burst (t/4, t, t*2.5) so HDR actually captures shadow & highlight detail! */
-    fun takePhoto(displayRotationDegrees: Int) {
-        val camera = cameraDevice ?: return
-        val session = captureSession ?: return
-        val chars = currentChars ?: return
-        val jpegSurface = jpegReader?.surface ?: return
-        val handler = bgHandler ?: return
+    fun takePhoto(displayRotationDegrees: Int): Boolean {
+        val camera = cameraDevice ?: return false
+        val session = captureSession ?: return false
+        val chars = currentChars ?: return false
+        val jpegSurface = jpegReader?.surface ?: return false
+        val handler = bgHandler ?: return false
 
-        handler.post {
+        return handler.post {
             try {
                 val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 lastOrientation = (sensorOrientation - displayRotationDegrees + 360) % 360

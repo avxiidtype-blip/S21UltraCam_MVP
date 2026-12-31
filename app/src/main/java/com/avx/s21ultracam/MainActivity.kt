@@ -36,6 +36,8 @@ class MainActivity : AppCompatActivity() {
     private var permissionRequested: Boolean = false
     private var lastHistUpdateMs = 0L
     private var showingOptions = false
+    private var activeGalleryJobId: Long? = null
+    private var galleryDialog: ProcessingGalleryDialog? = null
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -57,9 +59,35 @@ class MainActivity : AppCompatActivity() {
             context = this,
             textureView = binding.textureView,
             prefs = prefs,
-            onProgress = { pct, lbl -> runOnUiThread { binding.hdrOverlay.update(pct, lbl) } },
+            onProgress = { pct, lbl ->
+                runOnUiThread {
+                    binding.hdrOverlay.update(pct, lbl)
+                    activeGalleryJobId?.let { ProcessingGalleryStore.update(it, pct, lbl) }
+                    galleryDialog?.refresh()
+                }
+            },
             onProgressDone = { runOnUiThread { binding.hdrOverlay.hide() } },
-            onStatus = { status -> runOnUiThread { binding.tvHint.text = status } },
+            onStatus = { status ->
+                runOnUiThread {
+                    binding.tvHint.text = status
+                    val jobId = activeGalleryJobId
+                    if (jobId != null) {
+                        when {
+                            status.contains("DNG сохранён", ignoreCase = true) -> {
+                                ProcessingGalleryStore.complete(jobId, "DNG сохранён")
+                                activeGalleryJobId = null
+                                binding.btnShutter.isEnabled = true
+                            }
+                            status == "CAP ERR" || status == "RAW стек ERR" || status.contains("Ошибка сохр.", ignoreCase = true) -> {
+                                ProcessingGalleryStore.fail(jobId, status)
+                                activeGalleryJobId = null
+                                binding.btnShutter.isEnabled = true
+                            }
+                        }
+                        galleryDialog?.refresh()
+                    }
+                }
+            },
             onSceneDistance = { d ->
                 runOnUiThread {
                     val text = when {
@@ -88,6 +116,22 @@ class MainActivity : AppCompatActivity() {
                     lastPhotoUri = uri
                     binding.ivThumb.setImageURI(uri)
                     binding.tvHint.text = "$status · ${IspMode.entries[prefs.styleIndex].label}"
+                    val finishedJobId = activeGalleryJobId
+                    finishedJobId?.let { ProcessingGalleryStore.complete(it, status, uri) }
+                    activeGalleryJobId = null
+                    binding.btnShutter.isEnabled = true
+                    galleryDialog?.refresh()
+                    if (finishedJobId != null) {
+                        Thread {
+                            val finalThumb = runCatching {
+                                contentResolver.loadThumbnail(uri, android.util.Size(240, 180), null)
+                            }.getOrNull()
+                            runOnUiThread {
+                                ProcessingGalleryStore.updateThumbnail(finishedJobId, finalThumb)
+                                galleryDialog?.refresh()
+                            }
+                        }.start()
+                    }
                 }
             }
         )
@@ -200,7 +244,15 @@ class MainActivity : AppCompatActivity() {
         binding.navOptions.setOnClickListener {
             buildOptionsScreen(); showOptions(true); updateNavHighlight(binding.navOptions)
         }
-        binding.navIds.setOnClickListener { showDiagnosticsDialog() }
+        binding.navIds.text = "Галерея"
+        binding.navIds.setOnClickListener {
+            updateNavHighlight(binding.navIds)
+            showProcessingGallery()
+        }
+        binding.navIds.setOnLongClickListener {
+            showDiagnosticsDialog()
+            true
+        }
 
         binding.btnShutter.setOnClickListener {
             it.animate().scaleX(0.88f).scaleY(0.88f).setDuration(80).withEndAction {
@@ -208,7 +260,24 @@ class MainActivity : AppCompatActivity() {
             }.start()
             val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0
             else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation
-            camera.takePhoto(rot * 90)
+            if (activeGalleryJobId != null) return@setOnClickListener
+            val preview = runCatching { binding.textureView.getBitmap(240, 180) }.getOrNull()
+            val modeLabel = when {
+                prefs.rawOnlyMode -> "RAW"
+                camera.nightMode -> "Ночь"
+                prefs.adaptiveHdr -> "HDR+"
+                else -> "Фото"
+            }
+            val jobId = ProcessingGalleryStore.create(activeSlot.label, modeLabel, preview)
+            activeGalleryJobId = jobId
+            binding.btnShutter.isEnabled = false
+            if (!camera.takePhoto(rot * 90)) {
+                ProcessingGalleryStore.fail(jobId, "Камера ещё не готова")
+                activeGalleryJobId = null
+                binding.btnShutter.isEnabled = true
+                galleryDialog?.refresh()
+                Toast.makeText(this, "Камера ещё не готова", Toast.LENGTH_SHORT).show()
+            }
         }
 
         binding.ivThumb.setOnClickListener {
@@ -233,6 +302,10 @@ class MainActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+    }
+
+    private fun showProcessingGallery() {
+        galleryDialog = ProcessingGalleryDialog(this, prefs.theme, prefs.accentColor).also { it.show() }
     }
 
     private fun showOptions(show: Boolean) {
