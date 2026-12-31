@@ -36,6 +36,7 @@ struct RawStackState {
     float whiteLevel = 1023.f;
     float wbGainR = 1.8f, wbGainG = 1.0f, wbGainB = 1.6f;
     int framesAdded = 0;
+    bool denoised = false;
     int smallW = 0, smallH = 0;
     std::vector<float> refSmallLuma;
     std::vector<float> accR, accG, accB, accW;
@@ -519,4 +520,189 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
         }
     });
     env->SetIntArrayRegion(outPixels, 0, static_cast<jsize>(dstCount), reinterpret_cast<const jint*>(out.data()));
+}
+
+
+// -------------------------------------------------------------------------
+// v0.7 VELVET RAW DENOISE (executes ONCE on the linear 32-bit float stack
+// BEFORE both Linear DNG export and sRGB JPEG rendering!):
+//   1. Per-channel R/G/B black-point subtraction (kills magenta shadow cast)
+//   2. 3-scale A-Trous Wavelet Chroma Denoise (step = 1, 2, 4 -> wipes out
+//      1px to 9px purple/green noise blobs even at 48MP!)
+//   3. Adaptive Edge-Preserving Luminance Smoothing (strong in dark flat
+//      shadows, zero blur on fork/plate/wood/text edges!)
+//   4. Smooth Shadow Color Desaturation (Y < 0.09)
+//   5. Shadow-safe gentle detail recovery (zero bright white halos!)
+// -------------------------------------------------------------------------
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawApplyVelvetDenoise(
+    JNIEnv*, jobject, jfloat strengthPct
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    if (gRaw.denoised || gRaw.outW <= 0 || gRaw.outH <= 0) return;
+
+    const int w = gRaw.outW;
+    const int h = gRaw.outH;
+    const size_t count = static_cast<size_t>(w) * h;
+    const float str = std::clamp(strengthPct / 55.0f, 0.2f, 2.0f);
+
+    // 1. Convert accumulated weighted average to linear RGB (normalized)
+    std::vector<float> R(count), G(count), B(count);
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            R[i] = gRaw.accR[i] * inv;
+            G[i] = gRaw.accG[i] * inv;
+            B[i] = gRaw.accB[i] * inv;
+        }
+    });
+
+    // Per-channel 1.5th percentile black subtraction (removes systematic magenta floor!)
+    std::vector<float> sR, sG, sB;
+    sR.reserve(count / 128 + 16);
+    sG.reserve(count / 128 + 16);
+    sB.reserve(count / 128 + 16);
+    for (size_t i = 0; i < count; i += 128) {
+        sR.push_back(R[i]); sG.push_back(G[i]); sB.push_back(B[i]);
+    }
+    std::sort(sR.begin(), sR.end());
+    std::sort(sG.begin(), sG.end());
+    std::sort(sB.begin(), sB.end());
+    const size_t sn = sR.size();
+    const size_t bIdx = (sn * 3) / 200; // 1.5%
+    float blR = sn > 0 ? sR[bIdx] * 0.72f : 0.0f;
+    float blG = sn > 0 ? sG[bIdx] * 0.72f : 0.0f;
+    float blB = sn > 0 ? sB[bIdx] * 0.72f : 0.0f;
+
+    // 2. Split into Y (luminance) + Cb/Cr (chroma) in linear space
+    std::vector<float> Y(count), Cb(count), Cr(count);
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
+            float r = std::max(0.0f, R[i] - blR);
+            float g = std::max(0.0f, G[i] - blG);
+            float b = std::max(0.0f, B[i] - blB);
+            float y = 0.299f * r + 0.587f * g + 0.114f * b;
+            Y[i] = y;
+            Cb[i] = b - y;
+            Cr[i] = r - y;
+        }
+    });
+    // Free temporary R, G, B buffers early
+    R.clear(); R.shrink_to_fit();
+    G.clear(); G.shrink_to_fit();
+    B.clear(); B.shrink_to_fit();
+
+    // 3. 3-Scale A-Trous Wavelet Chroma Denoise (step = 1, 2, 4 -> wipes out 9px color blobs!)
+    std::vector<float> tmpCb(count), tmpCr(count);
+    const int scales[3] = {1, 2, 4};
+    for (int sc = 0; sc < 3; ++sc) {
+        const int step = scales[sc];
+        const float edgeSigma = (0.045f + sc * 0.025f) * str;
+        const float inv2Sig2 = 1.0f / (2.0f * edgeSigma * edgeSigma + 1e-6f);
+
+        rawRunStrips(h, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                int ym = std::max(0, y - step);
+                int yp = std::min(h - 1, y + step);
+                size_t r0 = static_cast<size_t>(y) * w;
+                size_t rm = static_cast<size_t>(ym) * w;
+                size_t rp = static_cast<size_t>(yp) * w;
+                for (int x = 0; x < w; ++x) {
+                    int xm = std::max(0, x - step);
+                    int xp = std::min(w - 1, x + step);
+                    size_t c = r0 + x;
+                    float yc = Y[c];
+
+                    // Cross 5-tap + 4 diagonals weighted by luminance edge similarity
+                    const size_t nIdx[8] = {
+                        r0 + xm, r0 + xp, rm + x, rp + x,
+                        rm + xm, rm + xp, rp + xm, rp + xp
+                    };
+                    const float kW[8] = {1.0f, 1.0f, 1.0f, 1.0f, 0.55f, 0.55f, 0.55f, 0.55f};
+
+                    float scb = Cb[c] * 1.15f;
+                    float scr = Cr[c] * 1.15f;
+                    float sw = 1.15f;
+                    // Stronger chroma smoothing in deep shadows
+                    float shadowBoost = 1.0f + std::max(0.0f, 0.25f - yc) * 14.0f;
+                    for (int k = 0; k < 8; ++k) {
+                        size_t ni = nIdx[k];
+                        float dy = Y[ni] - yc;
+                        float wt = kW[k] * std::exp(-(dy * dy) * inv2Sig2) * shadowBoost;
+                        scb += Cb[ni] * wt;
+                        scr += Cr[ni] * wt;
+                        sw += wt;
+                    }
+                    tmpCb[c] = scb / sw;
+                    tmpCr[c] = scr / sw;
+                }
+            }
+        });
+        Cb.swap(tmpCb);
+        Cr.swap(tmpCr);
+    }
+    tmpCb.clear(); tmpCb.shrink_to_fit();
+    tmpCr.clear(); tmpCr.shrink_to_fit();
+
+    // 4. Edge-Preserving Adaptive Luma Denoise (guided variance check -> zero blur on details!)
+    std::vector<float> outY(count);
+    const float lumaVarThresh = 0.0018f * str;
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            int ym = std::max(0, y - 1);
+            int yp = std::min(h - 1, y + 1);
+            size_t r0 = static_cast<size_t>(y) * w;
+            size_t rm = static_cast<size_t>(ym) * w;
+            size_t rp = static_cast<size_t>(yp) * w;
+            for (int x = 0; x < w; ++x) {
+                int xm = std::max(0, x - 1);
+                int xp = std::min(w - 1, x + 1);
+                size_t c = r0 + x;
+                float yc = Y[c];
+                float yL = Y[r0 + xm], yR = Y[r0 + xp], yU = Y[rm + x], yD = Y[rp + x];
+                float mean = 0.2f * (yc + yL + yR + yU + yD);
+                float var = 0.2f * (
+                    (yc - mean) * (yc - mean) +
+                    (yL - mean) * (yL - mean) +
+                    (yR - mean) * (yR - mean) +
+                    (yU - mean) * (yU - mean) +
+                    (yD - mean) * (yD - mean)
+                );
+                // Wiener / Guided blend factor:
+                // Smooth flat dark noise strongly, preserve high-variance textures (fork, wood, text)!
+                float localThresh = lumaVarThresh * (1.0f + std::max(0.0f, 0.20f - yc) * 16.0f);
+                float alpha = localThresh / (var + localThresh); // 1=smooth, 0=keep sharp!
+                float cleanY = yc + (mean - yc) * (alpha * 0.78f);
+
+                // Gentle detail recovery ONLY on real well-lit edges (no halo, no shadow noise!)
+                if (var > localThresh * 2.5f && yc > 0.08f) {
+                    float detail = yc - mean;
+                    cleanY += std::clamp(detail * 0.35f, -0.025f, 0.025f);
+                }
+                outY[c] = std::max(0.0f, cleanY);
+            }
+        }
+    });
+    Y.swap(outY);
+    outY.clear(); outY.shrink_to_fit();
+
+    // 5. Shadow Color Desaturation + write clean denoised RGB back into accumulator!
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
+            float y = Y[i];
+            // Smoothly taper chroma ONLY inside deepest 0-9% shadows -> kills residual purple table cast!
+            float satKeep = std::clamp((y - 0.01f) / 0.08f, 0.15f, 1.0f);
+            float cb = Cb[i] * satKeep;
+            float cr = Cr[i] * satKeep;
+            float r = std::max(0.0f, y + cr);
+            float b = std::max(0.0f, y + cb);
+            float g = std::max(0.0f, (y - 0.299f * r - 0.114f * b) / 0.587f);
+            gRaw.accR[i] = r;
+            gRaw.accG[i] = g;
+            gRaw.accB[i] = b;
+            gRaw.accW[i] = 1.0f;
+        }
+    });
+
+    gRaw.denoised = true;
 }
