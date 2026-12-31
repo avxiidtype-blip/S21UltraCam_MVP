@@ -11,8 +11,25 @@ android {
         applicationId = "com.samsung.android.scan3d"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3.0-harmonia"
+        versionCode = 5
+        versionName = "0.5.0-cpp-engine"
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-O3", "-ffast-math", "-fvisibility=hidden")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
