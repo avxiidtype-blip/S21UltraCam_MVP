@@ -298,13 +298,45 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgb(JNIEnv* env, jobject, jin
     std::vector<uint32_t> out(count);
     const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
 
+    // 1. Auto-analyze real linear luminance percentiles (kills dark flat foggy output!)
+    std::vector<float> samples;
+    samples.reserve(count / 64 + 16);
+    for (size_t i = 0; i < count; i += 64) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        samples.push_back(lum);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;           // 2nd percentile -> kill residual veil
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;   // 98th percentile -> auto-exposure target
+    float pMed   = n > 0 ? samples[n / 2] : 0.2f;            // median for shadow brightness boost
+
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float rawSpan = std::max(0.04f, pWhite - blackSub);
+    // Boost dark night stacks cleanly up toward natural exposure (capped at 14x to avoid noise explosion)
+    float gain = std::clamp(0.88f / rawSpan, 1.0f, 14.0f);
+    if (pMed * gain < 0.14f) {
+        gain = std::min(14.0f, gain * 1.6f);
+    }
+
+    // 2. Render with Auto-Gain + White Balance + Filmic Tone Mapping + sRGB Gamma
     rawRunStrips(oh, [&](int y0, int y1) {
         for (size_t i = static_cast<size_t>(y0) * ow; i < static_cast<size_t>(y1) * ow; ++i) {
             float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
-            float r = gRaw.accR[i] * inv * gR;
-            float g = gRaw.accG[i] * inv * gG;
-            float b = gRaw.accB[i] * inv * gB;
-            // Gentle ACES filmic shoulder + sRGB gamma 2.2
+            float r = std::max(0.0f, gRaw.accR[i] * inv * gR - blackSub) * gain;
+            float g = std::max(0.0f, gRaw.accG[i] * inv * gG - blackSub) * gain;
+            float b = std::max(0.0f, gRaw.accB[i] * inv * gB - blackSub) * gain;
+
+            // Gentle saturation recovery after linear-to-sRGB
+            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+            r = std::max(0.0f, lum + (r - lum) * 1.18f);
+            g = std::max(0.0f, lum + (g - lum) * 1.18f);
+            b = std::max(0.0f, lum + (b - lum) * 1.18f);
+
             auto tone = [](float x) {
                 float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
                 return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
