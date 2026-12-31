@@ -60,6 +60,29 @@ class MainActivity : AppCompatActivity() {
             onProgress = { pct, lbl -> runOnUiThread { binding.hdrOverlay.update(pct, lbl) } },
             onProgressDone = { runOnUiThread { binding.hdrOverlay.hide() } },
             onStatus = { status -> runOnUiThread { binding.tvHint.text = status } },
+            onSceneDistance = { d ->
+                runOnUiThread {
+                    val text = when {
+                        d > 2.5f -> {
+                            val cm = (100f / d).toInt().coerceIn(5, 45)
+                            "Макро · ${cm}см"
+                        }
+                        d in 0.01f..0.49f -> "Пейзаж · ∞"
+                        d >= 0.5f -> String.format("%.1fм", 1f / d)
+                        else -> "AF · AUTO"
+                    }
+                    binding.tvSceneBadge.text = text
+                    binding.tvSceneBadge.setTextColor(if (d > 2.5f || (d in 0.01f..0.49f)) prefs.accentColor else Color.WHITE)
+                }
+            },
+            onFocusResult = { locked ->
+                runOnUiThread {
+                    val col = if (locked) 0xFF2EE67A.toInt() else 0xFFFF4D4D.toInt()
+                    binding.focusRing.background = roundedBg(0x00000000, 34f, col, 2.5f)
+                    binding.focusRing.animate().alpha(0f).setStartDelay(1200).setDuration(300)
+                        .withEndAction { binding.focusRing.visibility = View.GONE }.start()
+                }
+            },
             onPhotoSaved = { uri, status ->
                 runOnUiThread {
                     lastPhotoUri = uri
@@ -491,6 +514,7 @@ class MainActivity : AppCompatActivity() {
             addCheck(card, "Адаптивный HDR+ (стек кадров)", prefs.adaptiveHdr) { prefs.adaptiveHdr = it }
             addCheck(card, "Антидымка (убирает вуаль на 3×/10×)", prefs.dehazeOn) { prefs.dehazeOn = it }
             addCheck(card, "Умный шумодав (по теням)", prefs.smartDenoise) { prefs.smartDenoise = it }
+            addCheck(card, "Плёночный Halation / Bloom", prefs.halationOn) { prefs.halationOn = it }
             addSlider(card, "Кадры HDR+", prefs.burstFrames * 16) { prefs.burstFrames = (it / 16).coerceIn(1, 6) }
             addSlider(card, "Антидымка", prefs.dehazeLevel) { prefs.dehazeLevel = it }
             addSlider(card, "Шумодав", prefs.denoiseLevel) { prefs.denoiseLevel = it }
@@ -527,9 +551,8 @@ class MainActivity : AppCompatActivity() {
         val ring = binding.focusRing
         ring.x = x - ring.width / 2f; ring.y = y - ring.height / 2f
         ring.alpha = 1f; ring.scaleX = 1.25f; ring.scaleY = 1.25f; ring.visibility = View.VISIBLE
-        ring.animate().scaleX(1f).scaleY(1f).setDuration(180).withEndAction {
-            ring.animate().alpha(0f).setStartDelay(550).setDuration(250).withEndAction { ring.visibility = View.GONE }
-        }.start()
+        ring.background = roundedBg(0x00000000, 34f, prefs.accentColor, 2.0f)
+        ring.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
     }
 
     private fun showDiagnosticsDialog() {
@@ -537,6 +560,7 @@ class MainActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 28, 48, 12) }
         val infoText = buildString {
             appendLine("Package: $packageName")
+            appendLine("C++ NDK engine: ${if (NativeIsp.loaded) "ACTIVE (arm64-v8a)" else "fallback"}")
             appendLine("OIS active on lens: ${camera.hasOis()}")
             for (slot in LensSlot.entries) {
                 val lens = catalog.slotMap[slot]
