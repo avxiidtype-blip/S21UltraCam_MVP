@@ -39,6 +39,21 @@ class MainActivity : AppCompatActivity() {
     private var activeGalleryJobId: Long? = null
     private var galleryDialog: ProcessingGalleryDialog? = null
 
+    private val onnxPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.onnx"
+            val ok = UltraAIEngine.importModelFromUri(this, uri, name)
+            Toast.makeText(
+                this,
+                if (ok) "AI-модель загружена: ${UltraAIEngine.getModelName(this)}" else "Ошибка импорта .onnx",
+                Toast.LENGTH_LONG
+            ).show()
+            if (optionsSubPage == "ai") buildOptionsScreen()
+        }
+    }
+
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -305,7 +320,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showProcessingGallery() {
-        galleryDialog = ProcessingGalleryDialog(this, prefs.theme, prefs.accentColor).also { it.show() }
+        galleryDialog = ProcessingGalleryDialog(this, prefs.theme, prefs.accentColor) { job ->
+            val srcUri = job.photoUri ?: return@ProcessingGalleryDialog
+            if (UltraAIEngine.getSavedModelFile(this) == null) {
+                Toast.makeText(this, "Сначала выбери .onnx модель в Опции → UltraAI", Toast.LENGTH_LONG).show()
+                return@ProcessingGalleryDialog
+            }
+            val aiJobId = ProcessingGalleryStore.create(job.lensLabel, "AI · ${UltraAIEngine.getModelName(this)}", job.thumbnail)
+            galleryDialog?.refresh()
+            Thread {
+                val aiUri = UltraAIEngine.enhanceUri(this, srcUri) { pct, lbl ->
+                    ProcessingGalleryStore.update(aiJobId, pct, lbl)
+                    runOnUiThread { galleryDialog?.refresh() }
+                }
+                if (aiUri != null) {
+                    ProcessingGalleryStore.complete(aiJobId, "AI готово (копия рядом)", aiUri)
+                } else {
+                    ProcessingGalleryStore.fail(aiJobId, "Ошибка AI-реконструкции")
+                }
+                runOnUiThread { galleryDialog?.refresh() }
+            }.start()
+        }.also { it.show() }
     }
 
     private fun showOptions(show: Boolean) {
@@ -654,6 +689,36 @@ class MainActivity : AppCompatActivity() {
                     addToggle(card, "Только чистый RAW DNG", "Один кадр DNG без JPEG", prefs.rawOnlyMode) { prefs.rawOnlyMode = it }
                 }
             }
+            "ai" -> {
+                addBackRow("UltraAI (ONNX Runtime)")
+                addCard { card ->
+                    val cur = UltraAIEngine.getModelName(this) ?: "Не выбрана"
+                    card.addView(TextView(this).apply {
+                        text = "Модель: $cur"
+                        textSize = 14f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                    })
+                    card.addView(TextView(this).apply {
+                        text = "Работает тайлами 256×256 с перекрытием прямо на SD888. Оригинал сохраняется отдельно, AI-версия создаётся рядом (_AI.jpg) по кнопке ✨ AI в Галерее."
+                        textSize = 11f; setTextColor(th.sub); setPadding(0, dp(6), 0, dp(12))
+                    })
+                    card.addView(TextView(this).apply {
+                        text = "Выбрать .onnx модель с телефона"
+                        textSize = 13f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        background = roundedBg(ac, 16f)
+                        setPadding(dp(14), dp(11), dp(14), dp(11))
+                        setOnClickListener { onnxPickerLauncher.launch(arrayOf("*/*")) }
+                    })
+                    if (UltraAIEngine.getSavedModelFile(this) != null) {
+                        card.addView(TextView(this).apply {
+                            text = "Удалить модель"
+                            textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xFFE53935.toInt())
+                            setPadding(0, dp(12), 0, dp(2))
+                            setOnClickListener { UltraAIEngine.clearModel(this@MainActivity); buildOptionsScreen() }
+                        })
+                    }
+                }
+            }
             else -> {
                 root.addView(TextView(this).apply {
                     text = "Опции"; textSize = 28f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
@@ -663,6 +728,7 @@ class MainActivity : AppCompatActivity() {
                 addNavCard("◐", "Стили и цветокоррекция", "Текущий: ${IspMode.entries[prefs.styleIndex].label} · кривая тона", IspMode.entries[prefs.styleIndex].label, "style")
                 addNavCard("◈", "Indigo RAW и HDR+", "${prefs.indigoFrameCount}× RAW стек · Super-Res · C++ NDK", "PRO", "indigo")
                 addNavCard("▣", "Водяной знак и RAW", "Galaxy S21 Ultra · ${prefs.watermarkSignature}", if (prefs.watermarkIndex == 3) "OFF" else "ON", "wm")
+                addNavCard("✨", "UltraAI (ONNX)", UltraAIEngine.getModelName(this) ?: "Выбери .onnx модель (Real-ESRGAN / NAFNet)", if (UltraAIEngine.getSavedModelFile(this) != null) "ON" else "OFF", "ai")
             }
         }
     }

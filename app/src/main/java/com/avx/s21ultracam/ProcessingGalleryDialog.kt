@@ -30,7 +30,8 @@ import kotlin.math.max
 class ProcessingGalleryDialog(
     private val activity: Activity,
     private val theme: AppTheme,
-    private val accent: Int
+    private val accent: Int,
+    private val onAiEnhance: ((GalleryJob) -> Unit)? = null
 ) {
     private val dialog = Dialog(activity)
     private lateinit var listContainer: LinearLayout
@@ -224,6 +225,21 @@ class ProcessingGalleryDialog(
                 tag = "time"
             }
             bottom.addView(time)
+            if (onAiEnhance != null) {
+                val aiBtn = TextView(context).apply {
+                    text = "  ✨ AI"
+                    textSize = 11f
+                    setTextColor(accent)
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    setOnClickListener {
+                        val j = boundJob ?: return@setOnClickListener
+                        if (j.state == GalleryJobState.COMPLETED && j.photoUri != null) {
+                            onAiEnhance.invoke(j)
+                        }
+                    }
+                }
+                bottom.addView(aiBtn)
+            }
             content.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
 
             addView(content, LinearLayout.LayoutParams(0, -2, 1f))
