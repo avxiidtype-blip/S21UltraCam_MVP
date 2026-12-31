@@ -11,17 +11,13 @@ android {
         applicationId = "com.samsung.android.scan3d"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0-flagship"
+        versionCode = 3
+        versionName = "0.3.0-harmonia"
     }
 
     buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-        debug {
-            isDebuggable = true
-        }
+        release { isMinifyEnabled = false }
+        debug { isDebuggable = true }
     }
 
     compileOptions {
@@ -29,13 +25,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
-    buildFeatures {
-        viewBinding = true
-    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { viewBinding = true }
 }
 
 dependencies {
