@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">UltraCam S21</string>
+    <string name="lens_uw">0.6x</string>
+    <string name="lens_main">1x</string>
+    <string name="lens_3x">3x</string>
+    <string name="lens_10x">10x</string>
+    <string name="raw_label">RAW</string>
+    <string name="ids_label">IDs</string>
+    <string name="isp_std">STD</string>
+    <string name="isp_nat">NAT</string>
+</resources>
