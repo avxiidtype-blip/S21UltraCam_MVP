@@ -65,48 +65,41 @@ static inline float readLinearBayer(const uint16_t* bayer, int rowStridePx, int 
     return clampf01((raw - bl) / denom);
 }
 
+// Malvar-He-Cutler 5x5 gradient-corrected demosaic (dramatically reduces zippering & color moire!)
 static void demosaicBilinear(
     const uint16_t* bayer, int rowStridePx, const RawStackState& st,
     std::vector<uint8_t>& outR, std::vector<uint8_t>& outG, std::vector<uint8_t>& outB
 ) {
     const int w = st.srcW, h = st.srcH;
     rawRunStrips(h, [&](int y0, int y1) {
+        auto at = [&](int x, int y) {
+            return readLinearBayer(bayer, rowStridePx, std::clamp(x, 0, w - 1), std::clamp(y, 0, h - 1), st);
+        };
         for (int y = y0; y < y1; ++y) {
-            int ym = std::max(0, y - 1), yp = std::min(h - 1, y + 1);
             int row = y * w;
             for (int x = 0; x < w; ++x) {
-                int xm = std::max(0, x - 1), xp = std::min(w - 1, x + 1);
                 int ch = cfaChannel(x, y, st.cfa);
-                float c = readLinearBayer(bayer, rowStridePx, x, y, st);
+                float c = at(x, y);
                 float r, g, b;
-                if (ch == 0) { // R
-                    r = c;
-                    g = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, y, st) +
-                                 readLinearBayer(bayer, rowStridePx, x, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, x, yp, st));
-                    b = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, xm, yp, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, yp, st));
-                } else if (ch == 2) { // B
-                    b = c;
-                    g = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, y, st) +
-                                 readLinearBayer(bayer, rowStridePx, x, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, x, yp, st));
-                    r = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, ym, st) +
-                                 readLinearBayer(bayer, rowStridePx, xm, yp, st) +
-                                 readLinearBayer(bayer, rowStridePx, xp, yp, st));
-                } else { // G
+                if (ch == 1) { // G site
                     g = c;
-                    int chX = cfaChannel(xp, y, st.cfa);
-                    float avgX = 0.5f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
-                                         readLinearBayer(bayer, rowStridePx, xp, y, st));
-                    float avgY = 0.5f * (readLinearBayer(bayer, rowStridePx, x, ym, st) +
-                                         readLinearBayer(bayer, rowStridePx, x, yp, st));
-                    if (chX == 0) { r = avgX; b = avgY; } else { r = avgY; b = avgX; }
+                    int chX = cfaChannel(std::min(x + 1, w - 1), y, st.cfa);
+                    float lapH = (5.0f * c + 4.0f * (at(x - 1, y) + at(x + 1, y))
+                                  - (at(x - 2, y) + at(x + 2, y) + at(x, y - 2) + at(x, y + 2)) * 0.5f
+                                  - (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1))
+                                  + (at(x, y - 2) + at(x, y + 2)) * 0.5f) / 8.0f;
+                    float lapV = (5.0f * c + 4.0f * (at(x, y - 1) + at(x, y + 1))
+                                  - (at(x, y - 2) + at(x, y + 2))
+                                  - (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1))
+                                  + (at(x - 2, y) + at(x + 2, y)) * 0.5f) / 8.0f;
+                    if (chX == 0) { r = lapH; b = lapV; } else { r = lapV; b = lapH; }
+                } else { // R or B site
+                    float gEst = (4.0f * c + 2.0f * (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1))
+                                  - (at(x - 2, y) + at(x + 2, y) + at(x, y - 2) + at(x, y + 2))) / 8.0f;
+                    float opp = (6.0f * c + 2.0f * (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1))
+                                 - 1.5f * (at(x - 2, y) + at(x + 2, y) + at(x, y - 2) + at(x, y + 2))) / 8.0f;
+                    g = gEst;
+                    if (ch == 0) { r = c; b = opp; } else { b = c; r = opp; }
                 }
                 int idx = row + x;
                 outR[idx] = static_cast<uint8_t>(clampf01(r) * 255.0f + 0.5f);
@@ -210,7 +203,9 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawAddFrame(
     std::lock_guard<std::mutex> lock(gRawMutex);
     if (gRaw.srcW <= 0 || gRaw.srcH <= 0) return -1;
     auto* bayer = static_cast<const uint16_t*>(env->GetDirectBufferAddress(directBuffer));
-    if (!bayer) return -2;
+    if (!bayer || rowStrideBytes < gRaw.srcW * 2) return -2;
+    jlong cap = env->GetDirectBufferCapacity(directBuffer);
+    if (cap > 0 && cap < static_cast<jlong>(rowStrideBytes) * gRaw.srcH) return -3;
 
     const int rowStridePx = rowStrideBytes / 2;
     demosaicBilinear(bayer, rowStridePx, gRaw, gRaw.tmpR, gRaw.tmpG, gRaw.tmpB);
@@ -501,16 +496,32 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
             return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
         };
         for (int dy = y0; dy < y1; ++dy) {
-            int srcY = std::min(oh - 1, static_cast<int>(dy * sy));
-            size_t sRow = static_cast<size_t>(srcY) * ow;
+            float fySrc = dy * sy;
+            int y0i = std::min(oh - 1, static_cast<int>(fySrc));
+            int y1i = std::min(oh - 1, y0i + 1);
+            float wy = fySrc - y0i;
+            size_t r0 = static_cast<size_t>(y0i) * ow;
+            size_t r1 = static_cast<size_t>(y1i) * ow;
             size_t dRow = static_cast<size_t>(dy) * dstW;
             for (int dx = 0; dx < dstW; ++dx) {
-                int srcX = std::min(ow - 1, static_cast<int>(dx * sx));
-                size_t si = sRow + srcX;
-                float inv = 1.0f / std::max(gRaw.accW[si], 1e-4f);
-                float r = std::max(0.0f, gRaw.accR[si] * inv * gR - blackSub) * gain;
-                float g = std::max(0.0f, gRaw.accG[si] * inv * gG - blackSub) * gain;
-                float b = std::max(0.0f, gRaw.accB[si] * inv * gB - blackSub) * gain;
+                float fxSrc = dx * sx;
+                int x0i = std::min(ow - 1, static_cast<int>(fxSrc));
+                int x1i = std::min(ow - 1, x0i + 1);
+                float wx = fxSrc - x0i;
+                float w00 = (1.0f - wx) * (1.0f - wy);
+                float w10 = wx * (1.0f - wy);
+                float w01 = (1.0f - wx) * wy;
+                float w11 = wx * wy;
+                auto samp = [&](const std::vector<float>& ch, float gMul) {
+                    float v00 = ch[r0 + x0i] / std::max(gRaw.accW[r0 + x0i], 1e-4f);
+                    float v10 = ch[r0 + x1i] / std::max(gRaw.accW[r0 + x1i], 1e-4f);
+                    float v01 = ch[r1 + x0i] / std::max(gRaw.accW[r1 + x0i], 1e-4f);
+                    float v11 = ch[r1 + x1i] / std::max(gRaw.accW[r1 + x1i], 1e-4f);
+                    return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) * gMul;
+                };
+                float r = std::max(0.0f, samp(gRaw.accR, gR) - blackSub) * gain;
+                float g = std::max(0.0f, samp(gRaw.accG, gG) - blackSub) * gain;
+                float b = std::max(0.0f, samp(gRaw.accB, gB) - blackSub) * gain;
                 float lum = 0.299f * r + 0.587f * g + 0.114f * b;
                 r = std::max(0.0f, lum + (r - lum) * 1.18f);
                 g = std::max(0.0f, lum + (g - lum) * 1.18f);
@@ -546,16 +557,45 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawApplyVelvetDenoise(
     const size_t count = static_cast<size_t>(w) * h;
     const float str = std::clamp(strengthPct / 55.0f, 0.2f, 2.0f);
 
-    // 1. Convert accumulated weighted average to linear RGB (normalized)
+    // 1. Convert accumulated weighted average to linear RGB AND apply WB gains FIRST!
+    //    (Previously WB was applied AFTER Y/Cb/Cr Shadow Desat -> caused purple/magenta explosion!)
+    const float wR0 = gRaw.wbGainR, wG0 = gRaw.wbGainG, wB0 = gRaw.wbGainB;
     std::vector<float> R(count), G(count), B(count);
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+    size_t sumN = 0;
     rawRunStrips(h, [&](int y0, int y1) {
         for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
             float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
-            R[i] = gRaw.accR[i] * inv;
-            G[i] = gRaw.accG[i] * inv;
-            B[i] = gRaw.accB[i] * inv;
+            R[i] = gRaw.accR[i] * inv * wR0;
+            G[i] = gRaw.accG[i] * inv * wG0;
+            B[i] = gRaw.accB[i] * inv * wB0;
         }
     });
+    // Gentle Gray-World safety clamp so faulty Camera2 WB can never turn frames magenta/purple
+    for (size_t i = 0; i < count; i += 64) {
+        float lum = 0.299f * R[i] + 0.587f * G[i] + 0.114f * B[i];
+        if (lum > 0.02f && lum < 0.85f) {
+            sumR += R[i]; sumG += G[i]; sumB += B[i]; sumN++;
+        }
+    }
+    if (sumN > 100) {
+        float avgR = static_cast<float>(sumR / sumN);
+        float avgG = static_cast<float>(sumG / sumN);
+        float avgB = static_cast<float>(sumB / sumN);
+        float avg = (avgR + avgG + avgB) / 3.0f;
+        float fixR = std::clamp(avg / std::max(avgR, 1e-4f), 0.72f, 1.35f);
+        float fixG = std::clamp(avg / std::max(avgG, 1e-4f), 0.72f, 1.35f);
+        float fixB = std::clamp(avg / std::max(avgB, 1e-4f), 0.72f, 1.35f);
+        rawRunStrips(h, [&](int y0, int y1) {
+            for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
+                R[i] *= fixR; G[i] *= fixG; B[i] *= fixB;
+            }
+        });
+    }
+    // Mark WB baked so rawWriteLinearDng() and rawRenderSrgbScaled() NEVER double-multiply WB!
+    gRaw.wbGainR = 1.0f;
+    gRaw.wbGainG = 1.0f;
+    gRaw.wbGainB = 1.0f;
 
     // Per-channel 1.5th percentile black subtraction (removes systematic magenta floor!)
     std::vector<float> sR, sG, sB;

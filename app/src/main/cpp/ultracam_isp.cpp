@@ -471,12 +471,12 @@ Java_com_avx_s21ultracam_NativeIsp_processMultiFrame(
     // -------------------------------------------------------------
     // STEP 6: Focus-Adaptive Coring Unsharp Mask (Macro=Texture, Landscape=Soft)
     // -------------------------------------------------------------
-    float sceneSharpenMul = isMacro ? 1.45f : (isLandscape ? 0.58f : 1.0f);
-    float sharpAmt = clampf(lensSharpen * (sharpenPct / 35.0f) * sceneSharpenMul, 0.0f, 0.58f);
+    float sceneSharpenMul = isMacro ? 1.05f : (isLandscape ? 0.50f : 0.82f);
+    float sharpAmt = clampf(lensSharpen * (sharpenPct / 35.0f) * sceneSharpenMul, 0.0f, 0.36f);
     if (sharpAmt > 0.04f) {
         std::vector<uint32_t> src = work;
-        const float coring = isMacro ? 7.0f : 11.0f;
-        const float maxDelta = isMacro ? 26.0f : 18.0f;
+        const float coring = isMacro ? 12.0f : 13.0f;
+        const float maxDelta = isMacro ? 13.0f : 11.0f;
         runStrips(h, [&](int y0, int y1) {
             int ys = std::max(1, y0), ye = std::min(h - 1, y1);
             for (int y = ys; y < ye; ++y) {
