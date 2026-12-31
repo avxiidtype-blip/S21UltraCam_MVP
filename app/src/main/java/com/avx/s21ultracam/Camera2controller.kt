@@ -88,6 +88,9 @@ class Camera2Controller(
     private var lastOrientation = 90
     private var pendingRawImage: Image? = null
     private var pendingRawResult: TotalCaptureResult? = null
+    @Volatile private var indigoActive = false
+    @Volatile private var indigoTargetFrames = 16
+    @Volatile private var indigoCaptured = 0
 
     private val previewCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
@@ -307,11 +310,25 @@ class Camera2Controller(
             if (lens.supportsRaw && !lens.isFront) {
                 val rawSize = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width * it.height }
                 if (rawSize != null) {
-                    rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
+                    rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 6).apply {
                         setOnImageAvailableListener({ reader ->
-                            pendingRawImage?.close()
-                            pendingRawImage = reader.acquireLatestImage()
-                            tryFlushDng()
+                            val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+                            if (indigoActive && NativeRawEngine.loaded) {
+                                val plane = img.planes[0]
+                                val added = NativeRawEngine.rawAddFrame(plane.buffer, plane.rowStride)
+                                img.close()
+                                indigoCaptured = added
+                                val pct = 10 + ((added.toFloat() / indigoTargetFrames.coerceAtLeast(1)) * 55f).toInt()
+                                onProgress(pct.coerceAtMost(65), "RAW стек $added / $indigoTargetFrames")
+                                if (added >= indigoTargetFrames) {
+                                    indigoActive = false
+                                    finalizeIndigoStack(lens)
+                                }
+                            } else {
+                                pendingRawImage?.close()
+                                pendingRawImage = img
+                                tryFlushDng()
+                            }
                         }, handler)
                     }
                     outputs.add(rawReader!!.surface)
@@ -363,6 +380,51 @@ class Camera2Controller(
             try {
                 val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
                 lastOrientation = (sensorOrientation - displayRotationDegrees + 360) % 360
+
+                if (prefs.indigoRawEnabled && !prefs.rawOnlyMode && rawReader != null && NativeRawEngine.loaded) {
+                    val rawSize = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width * it.height }
+                    if (rawSize != null) {
+                        val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0
+                        val bl = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+                        val blArr = FloatArray(4) { i -> bl?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
+                        val wl = (chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+                        val sr = (prefs.rawSuperResScale / 10f).coerceIn(1.0f, 1.5f)
+                        NativeRawEngine.rawInit(
+                            rawSize.width, rawSize.height, sr, cfa,
+                            blArr[0], blArr[1], blArr[2], blArr[3], wl,
+                            1.9f, 1.0f, 1.6f
+                        )
+                        val nFrames = if (nightMode) maxOf(prefs.indigoFrameCount, 16) else prefs.indigoFrameCount
+                        indigoTargetFrames = nFrames
+                        indigoCaptured = 0
+                        indigoActive = true
+                        val reqs = mutableListOf<CaptureRequest>()
+                        val baseIso = liveIso.coerceIn(isoRange.lower, isoRange.upper)
+                        val baseNs = liveShutterNs.coerceIn(shutterRange.lower, shutterRange.upper)
+                        val capNs = if (stabilityLevel == StabilityLevel.SHAKE) 40_000_000L else 120_000_000L
+                        val underNs = (baseNs * 0.65f).toLong().coerceIn(shutterRange.lower, minOf(shutterRange.upper, capNs))
+                        repeat(nFrames) {
+                            reqs.add(camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                addTarget(rawReader!!.surface)
+                                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                                set(CaptureRequest.SENSOR_SENSITIVITY, baseIso)
+                                set(CaptureRequest.SENSOR_EXPOSURE_TIME, underNs)
+                                if (supportsOis) set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                            }.build())
+                        }
+                        onProgress(5, "RAW стек 0 / $nFrames")
+                        session.captureBurst(reqs, object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+                                lastIsoUsed = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: baseIso
+                                lastShutterUsed = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: underNs
+                            }
+                        }, handler)
+                        return@post
+                    }
+                }
 
                 if (prefs.rawOnlyMode && rawReader != null) {
                     onProgress(40, "Съёмка RAW DNG")
@@ -494,6 +556,78 @@ class Camera2Controller(
                 session.setRepeatingRequest(builder.build(), previewCallback, handler)
             } catch (_: Exception) {
                 waitingForAfLock = false
+            }
+        }
+    }
+
+    private fun finalizeIndigoStack(lens: CameraLensInfo) {
+        processingExecutor.execute {
+            try {
+                val ow = NativeRawEngine.rawGetOutWidth()
+                val oh = NativeRawEngine.rawGetOutHeight()
+                if (ow <= 0 || oh <= 0) { onProgressDone(); return@execute }
+
+                val exifOri = when (lastOrientation) {
+                    90 -> ExifInterface.ORIENTATION_ROTATE_90
+                    180 -> ExifInterface.ORIENTATION_ROTATE_180
+                    270 -> ExifInterface.ORIENTATION_ROTATE_270
+                    else -> ExifInterface.ORIENTATION_NORMAL
+                }
+
+                if (prefs.saveLinearDng) {
+                    onProgress(70, "Запись Linear DNG")
+                    val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "S21UltraCam/RAW")
+                    dir.mkdirs()
+                    val dngFile = java.io.File(dir, "INDIGO_${timestamp()}_ID${lens.id}_${ow}x${oh}.dng")
+                    NativeRawEngine.rawWriteLinearDng(dngFile.absolutePath, exifOri)
+                }
+
+                onProgress(80, "Стиль и финал")
+                val px = IntArray(ow * oh)
+                NativeRawEngine.rawRenderSrgb(px)
+                NativeRawEngine.rawClear()
+
+                var bmp = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+                bmp.setPixels(px, 0, ow, 0, 0, ow, oh)
+                if (lastOrientation != 0) {
+                    val m = Matrix().apply { postRotate(lastOrientation.toFloat()) }
+                    val rot = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                    if (rot !== bmp) bmp.recycle()
+                    bmp = rot
+                }
+
+                val cfg = ProcessConfig(
+                    mode = IspMode.entries[prefs.styleIndex],
+                    adaptiveHdr = false,
+                    nightMode = nightMode,
+                    dehaze = prefs.dehazeOn,
+                    smartDenoise = prefs.smartDenoise,
+                    halationOn = prefs.halationOn,
+                    focusDiopters = liveFocusDiopters,
+                    watermarkStyle = WatermarkStyle.entries[prefs.watermarkIndex],
+                    watermarkSignature = prefs.watermarkSignature,
+                    lensId = lens.id,
+                    isoUsed = lastIsoUsed,
+                    shutterNs = lastShutterUsed,
+                    accentColor = prefs.accentColor,
+                    warmth = prefs.warmth,
+                    contrast = prefs.contrast,
+                    saturation = prefs.saturation,
+                    dehazeLevel = prefs.dehazeLevel,
+                    denoiseLevel = prefs.denoiseLevel,
+                    sharpenLevel = prefs.sharpenLevel,
+                    vignetteLevel = prefs.vignetteLevel,
+                    grainLevel = prefs.grainLevel
+                )
+                val outBytes = ImageProcessor.processFrames(listOf(bmp), cfg) { pct, lbl -> onProgress(pct, lbl) }
+                bmp.recycle()
+                val uri = saveJpeg(outBytes, lens.id, "INDIGO_${indigoTargetFrames}x")
+                onProgressDone()
+                if (uri != null) onPhotoSaved(uri, "Готово (${ow}×${oh})") else onStatus("Ошибка сохр.")
+            } catch (_: Exception) {
+                NativeRawEngine.rawClear()
+                onProgressDone()
+                onStatus("RAW стек ERR")
             }
         }
     }

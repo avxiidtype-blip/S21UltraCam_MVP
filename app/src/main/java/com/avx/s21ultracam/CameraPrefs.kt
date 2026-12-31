@@ -18,7 +18,7 @@ object AccentPalette {
 }
 
 class CameraPrefs(context: Context) {
-    private val p = context.getSharedPreferences("avx_ultracam_v5", Context.MODE_PRIVATE)
+    private val p = context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
 
     var themeIndex: Int
         get() = p.getInt("theme_idx", 0).coerceIn(0, AppTheme.entries.lastIndex)
@@ -86,6 +86,19 @@ class CameraPrefs(context: Context) {
     var rawOnlyMode: Boolean
         get() = p.getBoolean("raw_only", false)
         set(v) = p.edit().putBoolean("raw_only", v).apply()
+
+    var indigoRawEnabled: Boolean
+        get() = p.getBoolean("indigo_raw_on", true)
+        set(v) = p.edit().putBoolean("indigo_raw_on", v).apply()
+    var indigoFrameCount: Int
+        get() = p.getInt("indigo_frames", 16).coerceIn(4, 32)
+        set(v) = p.edit().putInt("indigo_frames", v).apply()
+    var rawSuperResScale: Int
+        get() = p.getInt("raw_sr_scale", 10) // 10=1.0x (12MP), 15=1.5x (~27MP)
+        set(v) = p.edit().putInt("raw_sr_scale", v).apply()
+    var saveLinearDng: Boolean
+        get() = p.getBoolean("save_linear_dng", false)
+        set(v) = p.edit().putBoolean("save_linear_dng", v).apply()
 
     val theme: AppTheme get() = AppTheme.entries[themeIndex]
 }

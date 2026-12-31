@@ -368,27 +368,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    /** Full Harmonia-style in-app Options screen with 4 Themes, 12 Accents & ALL working sliders! */
+    private var optionsSubPage: String? = null
+
+    /** Full Harmonia-style Options Hub & Sub-screens with WaveformSlider, HarmoniaToggle & ToneCurvePreviewView! */
     private fun buildOptionsScreen() {
         val root = binding.optionsContainer
         root.removeAllViews()
         val th = prefs.theme; val ac = prefs.accentColor
         val acSoft = (ac and 0x00FFFFFF) or 0x26000000
 
-        // Header
+        // Harmonia Top Header
         val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val badge = TextView(this).apply {
+        hdr.addView(TextView(this).apply {
             text = "◉"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(ac)
             background = roundedBg(acSoft, 14f)
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-        }
+        })
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         }
         titleCol.addView(TextView(this).apply { text = "AvX UltraCam"; textSize = 19f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD })
-        titleCol.addView(TextView(this).apply { text = "Galaxy S21 Ultra × Optics"; textSize = 11f; setTextColor(ac); typeface = Typeface.DEFAULT_BOLD })
-        val themeBtn = TextView(this).apply {
+        titleCol.addView(TextView(this).apply { text = "Galaxy S21 Ultra × Indigo RAW"; textSize = 11f; setTextColor(ac); typeface = Typeface.DEFAULT_BOLD })
+        hdr.addView(titleCol)
+        hdr.addView(TextView(this).apply {
             text = if (th.isDark) "☀" else "☾"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(th.text)
             background = roundedBg(th.card, 20f)
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
@@ -396,154 +399,196 @@ class MainActivity : AppCompatActivity() {
                 prefs.themeIndex = if (prefs.theme.isDark) 0 else AppTheme.DARK.ordinal
                 applyThemeAndAccent(); buildOptionsScreen()
             }
-        }
-        hdr.addView(badge); hdr.addView(titleCol); hdr.addView(themeBtn)
+        })
         root.addView(hdr)
 
-        root.addView(TextView(this).apply {
-            text = "Опции"; textSize = 26f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(2), dp(14), 0, dp(10))
-        })
-
-        // Helper to create Harmonia-style card
-        fun addCard(title: String, subtitle: String, badgeText: String?, contentBuilder: (LinearLayout) -> Unit) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundedBg(th.card, 22f)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-            }
-            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val textBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-            textBox.addView(TextView(this).apply { text = title; textSize = 15f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD })
-            textBox.addView(TextView(this).apply { text = subtitle; textSize = 11f; setTextColor(th.sub) })
-            top.addView(textBox)
-            if (badgeText != null) {
-                top.addView(TextView(this).apply {
-                    text = badgeText; textSize = 10f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
-                    background = roundedBg(ac, 12f)
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                })
-            }
-            card.addView(top)
-            contentBuilder(card)
-            root.addView(card)
-        }
-
-        fun addSlider(parent: LinearLayout, label: String, value: Int, onChange: (Int) -> Unit) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, 0) }
-            val tv = TextView(this).apply { text = "$label: $value"; textSize = 12f; setTextColor(th.text); layoutParams = LinearLayout.LayoutParams(dp(116), LinearLayout.LayoutParams.WRAP_CONTENT) }
-            val sb = SeekBar(this).apply {
-                max = 100; progress = value
-                progressTintList = ColorStateList.valueOf(ac); thumbTintList = ColorStateList.valueOf(ac)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { if (u) { tv.text = "$label: $p"; onChange(p) } }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            }
-            row.addView(tv); row.addView(sb); parent.addView(row)
-        }
-
-        fun addCheck(parent: LinearLayout, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-            parent.addView(CheckBox(this).apply {
-                text = label; isChecked = checked; setTextColor(th.text); textSize = 12f
-                buttonTintList = ColorStateList.valueOf(ac)
-                setOnCheckedChangeListener { _, b -> onChange(b); updateUiLabels() }
+        fun addBackRow(pageTitle: String) {
+            root.addView(TextView(this).apply {
+                text = "← Назад к опциям"; textSize = 13f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(2), dp(14), 0, dp(6))
+                setOnClickListener { optionsSubPage = null; buildOptionsScreen() }
+            })
+            root.addView(TextView(this).apply {
+                text = pageTitle; textSize = 24f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(2), dp(2), 0, dp(10))
             })
         }
 
-        // Card 1: Themes & 12 Accents (just like Harmonia screenshot!)
-        addCard("Тема и 12 акцентов", "Светлая, Сепия, Тональный, Тёмная + живой акцент", "NEW") { card ->
-            val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(8)) }
-            for ((idx, t) in AppTheme.entries.withIndex()) {
-                val sel = idx == prefs.themeIndex
-                themeRow.addView(TextView(this).apply {
-                    text = t.label; textSize = 11f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(if (sel) Color.WHITE else th.text)
-                    background = roundedBg(if (sel) ac else acSoft, 14f)
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
-                    setOnClickListener { prefs.themeIndex = idx; applyThemeAndAccent(); buildOptionsScreen() }
-                })
+        fun addCard(container: LinearLayout = root, body: (LinearLayout) -> Unit) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(th.card, 24f)
+                setPadding(dp(18), dp(16), dp(18), dp(16))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
             }
-            card.addView(themeRow)
+            body(card)
+            container.addView(card)
+        }
 
-            // 2 rows × 6 circular color swatches
-            for (r in 0..1) {
-                val swatchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)) }
-                for (c in 0..5) {
-                    val col = AccentPalette.colors[r * 6 + c]
-                    val sel = col == prefs.accentColor
-                    swatchRow.addView(TextView(this).apply {
-                        text = if (sel) "✓" else ""; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                        background = roundedBg(col, 18f, if (sel) th.text else 0, if (sel) 2.5f else 0f)
-                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6); marginEnd = dp(6) }
-                        setOnClickListener { prefs.accentColor = col; applyThemeAndAccent(); buildOptionsScreen() }
+        fun addNavCard(icon: String, title: String, subtitle: String, badge: String?, pageKey: String) {
+            addCard { card ->
+                card.setOnClickListener { optionsSubPage = pageKey; buildOptionsScreen() }
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(TextView(this).apply {
+                    text = icon; textSize = 18f; gravity = Gravity.CENTER; setTextColor(ac)
+                    background = roundedBg(acSoft, 14f)
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                })
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(14); marginEnd = dp(8) }
+                }
+                box.addView(TextView(this).apply { text = title; textSize = 15f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD })
+                box.addView(TextView(this).apply { text = subtitle; textSize = 11f; setTextColor(th.sub) })
+                row.addView(box)
+                if (badge != null) {
+                    row.addView(TextView(this).apply {
+                        text = badge; textSize = 10f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+                        background = roundedBg(ac, 12f)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
                     })
                 }
-                card.addView(swatchRow)
+                card.addView(row)
             }
         }
 
-        // Card 2: Styles & Color Tuning
-        addCard("Стили и цветокоррекция", "Leica · Kodak · Fuji · Натур. · Ч/Б", IspMode.entries[prefs.styleIndex].label) { card ->
-            val stRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(6)) }
-            for ((idx, m) in IspMode.entries.withIndex()) {
-                val sel = idx == prefs.styleIndex
-                stRow.addView(TextView(this).apply {
-                    text = m.label; textSize = 10f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+        fun addToggle(parent: LinearLayout, title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(12) } }
+            box.addView(TextView(this).apply { text = title; textSize = 13f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD })
+            box.addView(TextView(this).apply { text = sub; textSize = 11f; setTextColor(th.sub) })
+            val sw = HarmoniaToggle(this, checked, ac) { b -> onChange(b); updateUiLabels() }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(50), dp(28))
+            }
+            row.addView(box); row.addView(sw); parent.addView(row)
+        }
+
+        fun addWaveSlider(parent: LinearLayout, label: String, sub: String, value: Int, defVal: Int, minV: Int = 0, maxV: Int = 100, fmt: (Int) -> String = { "$it%" }, onChange: (Int) -> Unit) {
+            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(2)) }
+            val lblBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+            lblBox.addView(TextView(this).apply { text = label; textSize = 13f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD })
+            lblBox.addView(TextView(this).apply { text = sub; textSize = 10f; setTextColor(th.sub) })
+            val valTv = TextView(this).apply { text = fmt(value); textSize = 12f; setTextColor(ac); typeface = Typeface.DEFAULT_BOLD }
+            top.addView(lblBox); top.addView(valTv)
+            parent.addView(top)
+            parent.addView(WaveformSlider(this, value, defVal, minV, maxV, ac) { nv ->
+                valTv.text = fmt(nv); onChange(nv)
+            }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)) })
+        }
+
+        fun addChips(parent: LinearLayout, items: List<String>, selectedIdx: Int, onPick: (Int) -> Unit) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(4)) }
+            items.forEachIndexed { idx, txt ->
+                val sel = idx == selectedIdx
+                row.addView(TextView(this).apply {
+                    text = txt; textSize = 11f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
                     setTextColor(if (sel) Color.WHITE else th.text)
-                    background = roundedBg(if (sel) ac else acSoft, 12f)
-                    setPadding(dp(4), dp(6), dp(4), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
-                    setOnClickListener { prefs.styleIndex = idx; updateUiLabels(); buildOptionsScreen() }
+                    background = roundedBg(if (sel) ac else acSoft, 16f)
+                    setPadding(dp(8), dp(7), dp(8), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = if (idx < items.lastIndex) dp(5) else 0 }
+                    setOnClickListener { onPick(idx) }
                 })
             }
-            card.addView(stRow)
-            addSlider(card, "Тепло", prefs.warmth) { prefs.warmth = it }
-            addSlider(card, "Контраст", prefs.contrast) { prefs.contrast = it }
-            addSlider(card, "Насыщенн.", prefs.saturation) { prefs.saturation = it }
-            addSlider(card, "Виньетка", prefs.vignetteLevel) { prefs.vignetteLevel = it }
-            addSlider(card, "Зерно", prefs.grainLevel) { prefs.grainLevel = it }
+            parent.addView(row)
         }
 
-        // Card 3: Computational Processing & Telephoto Quality
-        addCard("Обработка и HDR+", "Антидымка для 10×, шумодав и порог резкости", "HDR+") { card ->
-            addCheck(card, "Адаптивный HDR+ (стек кадров)", prefs.adaptiveHdr) { prefs.adaptiveHdr = it }
-            addCheck(card, "Антидымка (убирает вуаль на 3×/10×)", prefs.dehazeOn) { prefs.dehazeOn = it }
-            addCheck(card, "Умный шумодав (по теням)", prefs.smartDenoise) { prefs.smartDenoise = it }
-            addCheck(card, "Плёночный Halation / Bloom", prefs.halationOn) { prefs.halationOn = it }
-            addSlider(card, "Кадры HDR+", prefs.burstFrames * 16) { prefs.burstFrames = (it / 16).coerceIn(1, 6) }
-            addSlider(card, "Антидымка", prefs.dehazeLevel) { prefs.dehazeLevel = it }
-            addSlider(card, "Шумодав", prefs.denoiseLevel) { prefs.denoiseLevel = it }
-            addSlider(card, "Резкость", prefs.sharpenLevel) { prefs.sharpenLevel = it }
-        }
-
-        // Card 4: RAW DNG & Watermark
-        addCard("RAW DNG и Водяной знак", "12-bit DNG + подпись Galaxy S21 Ultra", "RAW") { card ->
-            addCheck(card, "Сохранять RAW + JPEG", prefs.saveRawToo) { prefs.saveRawToo = it }
-            addCheck(card, "Только чистый RAW DNG (все модули)", prefs.rawOnlyMode) { prefs.rawOnlyMode = it }
-            val sp = Spinner(this).apply {
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, WatermarkStyle.entries.map { it.label })
-                setSelection(prefs.watermarkIndex)
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { prefs.watermarkIndex = pos }
-                    override fun onNothingSelected(p: AdapterView<*>?) {}
+        when (optionsSubPage) {
+            "theme" -> {
+                addBackRow("Тема и 12 акцентов")
+                addCard { card ->
+                    addChips(card, AppTheme.entries.map { it.label }, prefs.themeIndex) { idx ->
+                        prefs.themeIndex = idx; applyThemeAndAccent(); buildOptionsScreen()
+                    }
+                    card.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(10)) })
+                    for (r in 0..1) {
+                        val sRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(5)) }
+                        for (c in 0..5) {
+                            val col = AccentPalette.colors[r * 6 + c]
+                            val sel = col == prefs.accentColor
+                            sRow.addView(TextView(this).apply {
+                                text = if (sel) "✓" else ""; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                                background = roundedBg(col, 19f, if (sel) th.text else 0, if (sel) 2.5f else 0f)
+                                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(6); marginEnd = dp(6) }
+                                setOnClickListener { prefs.accentColor = col; applyThemeAndAccent(); buildOptionsScreen() }
+                            })
+                        }
+                        card.addView(sRow)
+                    }
                 }
             }
-            val etSig = EditText(this).apply {
-                hint = "Подпись (Shot on AvX)"; setText(prefs.watermarkSignature); setTextColor(th.text)
-                setOnFocusChangeListener { _, _ -> prefs.watermarkSignature = text.toString().ifBlank { "Shot on AvX" } }
+            "style" -> {
+                addBackRow("Стили и цветокоррекция")
+                val curve = ToneCurvePreviewView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(100)).apply { bottomMargin = dp(10) }
+                    update(ac, prefs.contrast, prefs.warmth, prefs.styleIndex)
+                }
+                addCard { card ->
+                    card.addView(curve)
+                    card.addView(TextView(this).apply {
+                        text = "Двойной тап по волне сбрасывает настройку"; textSize = 10f; setTextColor(ac)
+                        setPadding(0, dp(2), 0, dp(6))
+                    })
+                    addChips(card, IspMode.entries.map { it.label }, prefs.styleIndex) { idx ->
+                        prefs.styleIndex = idx; updateUiLabels(); buildOptionsScreen()
+                    }
+                    addWaveSlider(card, "Тепло", "Баланс оттенка (лампа / холод)", prefs.warmth, 50) { prefs.warmth = it; curve.update(ac, prefs.contrast, it, prefs.styleIndex) }
+                    addWaveSlider(card, "Контраст", "Крутизна кривой тона", prefs.contrast, 55) { prefs.contrast = it; curve.update(ac, it, prefs.warmth, prefs.styleIndex) }
+                    addWaveSlider(card, "Насыщенность", "Глубина цвета", prefs.saturation, 50) { prefs.saturation = it }
+                    addWaveSlider(card, "Виньетка", "Затемнение углов оптики", prefs.vignetteLevel, 28) { prefs.vignetteLevel = it }
+                    addWaveSlider(card, "Зерно", "Плёночная фактура", prefs.grainLevel, 18) { prefs.grainLevel = it }
+                }
             }
-            card.addView(sp); card.addView(etSig)
-        }
-
-        // Card 5: Viewfinder helpers
-        addCard("Видоискатель и PRO", "Сетка, гистограмма и стабилизация", "PRO") { card ->
-            addCheck(card, "Сетка третей (3×3)", prefs.showGrid) { prefs.showGrid = it; applyThemeAndAccent() }
-            addCheck(card, "Живая гистограмма", prefs.showHistogram) { prefs.showHistogram = it; applyThemeAndAccent() }
+            "indigo" -> {
+                addBackRow("Indigo RAW и HDR+")
+                addCard { card ->
+                    addToggle(card, "Стекинг в линейном RAW (Indigo)", "Потоковое сложение Bayer-кадров в C++ (~100 МБ RAM)", prefs.indigoRawEnabled) { prefs.indigoRawEnabled = it }
+                    val fChoices = listOf(8, 16, 24, 32)
+                    val curIdx = fChoices.indexOfFirst { it >= prefs.indigoFrameCount }.coerceAtLeast(0)
+                    card.addView(TextView(this).apply { text = "Кадры в RAW-стеке:"; textSize = 12f; setTextColor(th.sub); setPadding(0, dp(6), 0, 0) })
+                    addChips(card, listOf("8 RAW", "16 RAW", "24 RAW", "32 RAW"), curIdx) { idx -> prefs.indigoFrameCount = fChoices[idx]; buildOptionsScreen() }
+                    card.addView(TextView(this).apply { text = "Super-Res зум (Drizzle):"; textSize = 12f; setTextColor(th.sub); setPadding(0, dp(8), 0, 0) })
+                    addChips(card, listOf("1.0× (12МП)", "1.5× (~27МП)"), if (prefs.rawSuperResScale >= 15) 1 else 0) { idx ->
+                        prefs.rawSuperResScale = if (idx == 1) 15 else 10; buildOptionsScreen()
+                    }
+                    addToggle(card, "Сохранять Linear DNG (16-bit)", "Чистый 16-бит RGB DNG в DCIM/S21UltraCam/RAW", prefs.saveLinearDng) { prefs.saveLinearDng = it }
+                }
+                addCard { card ->
+                    addToggle(card, "Антидымка (3× / 10×)", "Убирает серую вуаль на длинном фокусе", prefs.dehazeOn) { prefs.dehazeOn = it }
+                    addToggle(card, "Умный шумодав", "Чистит цветной шум в тенях, бережёт детали", prefs.smartDenoise) { prefs.smartDenoise = it }
+                    addToggle(card, "Плёночный Halation / Bloom", "Мягкое свечение вокруг ярких фонарей", prefs.halationOn) { prefs.halationOn = it }
+                    addWaveSlider(card, "Антидымка", "Сила очистки пелены", prefs.dehazeLevel, 55) { prefs.dehazeLevel = it }
+                    addWaveSlider(card, "Шумодав", "Сила подавления шума", prefs.denoiseLevel, 55) { prefs.denoiseLevel = it }
+                    addWaveSlider(card, "Резкость", "Мягкий порог без ореолов", prefs.sharpenLevel, 35) { prefs.sharpenLevel = it }
+                }
+            }
+            "wm" -> {
+                addBackRow("Водяной знак и видоискатель")
+                addCard { card ->
+                    addChips(card, listOf("Белая", "Dark", "Минимал", "Выкл"), prefs.watermarkIndex) { idx ->
+                        prefs.watermarkIndex = idx; buildOptionsScreen()
+                    }
+                    card.addView(EditText(this).apply {
+                        hint = "Подпись (Shot on AvX)"; setText(prefs.watermarkSignature); setTextColor(th.text)
+                        setPadding(dp(4), dp(14), dp(4), dp(8))
+                        setOnFocusChangeListener { _, _ -> prefs.watermarkSignature = text.toString().ifBlank { "Shot on AvX" } }
+                    })
+                }
+                addCard { card ->
+                    addToggle(card, "Сетка третей (3×3)", "Помощь по композиции", prefs.showGrid) { prefs.showGrid = it; applyThemeAndAccent() }
+                    addToggle(card, "Живая гистограмма", "В стиле волны Harmonia", prefs.showHistogram) { prefs.showHistogram = it; applyThemeAndAccent() }
+                    addToggle(card, "Только чистый RAW DNG", "Один кадр DNG без JPEG", prefs.rawOnlyMode) { prefs.rawOnlyMode = it }
+                }
+            }
+            else -> {
+                root.addView(TextView(this).apply {
+                    text = "Опции"; textSize = 28f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(2), dp(16), 0, dp(12))
+                })
+                addNavCard("🎨", "Тема и 12 акцентов", "Текущая: ${th.label} · живые цвета", "NEW", "theme")
+                addNavCard("◐", "Стили и цветокоррекция", "Текущий: ${IspMode.entries[prefs.styleIndex].label} · кривая тона", IspMode.entries[prefs.styleIndex].label, "style")
+                addNavCard("◈", "Indigo RAW и HDR+", "${prefs.indigoFrameCount}× RAW стек · Super-Res · C++ NDK", "PRO", "indigo")
+                addNavCard("▣", "Водяной знак и RAW", "Galaxy S21 Ultra · ${prefs.watermarkSignature}", if (prefs.watermarkIndex == 3) "OFF" else "ON", "wm")
+            }
         }
     }
 
@@ -560,7 +605,8 @@ class MainActivity : AppCompatActivity() {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 28, 48, 12) }
         val infoText = buildString {
             appendLine("Package: $packageName")
-            appendLine("C++ NDK engine: ${if (NativeIsp.loaded) "ACTIVE (arm64-v8a)" else "fallback"}")
+            appendLine("C++ NDK ISP/RAW: ${if (NativeRawEngine.loaded) "ACTIVE (arm64-v8a)" else "fallback"}")
+            appendLine("Indigo RAW stack: ${if (prefs.indigoRawEnabled) "${prefs.indigoFrameCount} frames, SR ${prefs.rawSuperResScale/10f}x" else "OFF"}")
             appendLine("OIS active on lens: ${camera.hasOis()}")
             for (slot in LensSlot.entries) {
                 val lens = catalog.slotMap[slot]
