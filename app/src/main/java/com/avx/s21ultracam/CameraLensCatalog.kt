@@ -34,6 +34,17 @@ class CameraLensCatalog(private val context: Context) {
     val slotMap = mutableMapOf<LensSlot, CameraLensInfo>()
     val probeLog = mutableListOf<String>()
 
+    // Verified Galaxy S21 Ultra Snapdragon (SM-G998U1) rear camera IDs
+    private val preferredIds = mapOf(
+        LensSlot.MAIN to "0",
+        LensSlot.UW to "2",
+        LensSlot.TELE_3X to "52",
+        LensSlot.TELE_10X to "54"
+    )
+
+    // Samsung virtual/logical IDs that often fail SESSION_REGULAR with Broken pipe (-32)
+    private val autoSkipIds = setOf("20", "21", "22", "23", "50", "56", "58")
+
     fun discover() {
         allLenses.clear()
         slotMap.clear()
@@ -58,20 +69,26 @@ class CameraLensCatalog(private val context: Context) {
             }
         }
 
-        // 2. Actively probe hidden Samsung Camera2 IDs (on S21 Ultra SD888: 52 = 3x, 54 = 10x)
-        val probeIds = (4..100).map { it.toString() }
-        for (id in probeIds) {
+        // 2. Actively probe hidden Samsung Camera2 IDs (52 = 3x, 54 = 10x)
+        for (num in 4..100) {
+            val id = num.toString()
             if (seenIds.contains(id)) continue
-            val info = inspectCamera(manager, id, isPhysicalOnly = false, isHiddenId = true, logKeyIds = (id == "52" || id == "54"))
+            val info = inspectCamera(
+                manager,
+                id,
+                isPhysicalOnly = false,
+                isHiddenId = true,
+                logKeyIds = (id == "52" || id == "54")
+            )
             if (info != null) {
                 seenIds.add(id)
                 allLenses.add(info)
             }
         }
 
-        val rear = allLenses.filter { !it.isFront && it.eq35Mm > 0f }
+        val rearAuto = allLenses.filter { !it.isFront && it.eq35Mm > 0f && it.id !in autoSkipIds }
 
-        // 3. Auto-assign by manual override OR 35mm-equivalent focal length
+        // 3. Assign: Manual override -> Verified S21U preferred ID -> eq35 heuristic
         for (slot in LensSlot.entries) {
             val overrideId = getOverride(slot)
             if (overrideId != null) {
@@ -80,7 +97,6 @@ class CameraLensCatalog(private val context: Context) {
                     slotMap[slot] = existing
                     continue
                 }
-                // Try direct lookup even if not in allLenses
                 val direct = inspectCamera(manager, overrideId, isPhysicalOnly = false, isHiddenId = true, logKeyIds = true)
                 if (direct != null) {
                     allLenses.add(direct)
@@ -89,7 +105,14 @@ class CameraLensCatalog(private val context: Context) {
                 }
             }
 
-            val candidates = rear.filter { lens ->
+            val prefId = preferredIds[slot]
+            val prefLens = if (prefId != null) allLenses.firstOrNull { it.id == prefId } else null
+            if (prefLens != null) {
+                slotMap[slot] = prefLens
+                continue
+            }
+
+            val candidates = rearAuto.filter { lens ->
                 when (slot) {
                     LensSlot.UW -> lens.eq35Mm in 8f..19f
                     LensSlot.MAIN -> lens.eq35Mm in 20f..35f
@@ -108,20 +131,6 @@ class CameraLensCatalog(private val context: Context) {
             if (best != null) {
                 slotMap[slot] = best
             }
-        }
-
-        // 4. Verified Galaxy S21 Ultra Snapdragon (SM-G998U1) fallbacks
-        if (!slotMap.containsKey(LensSlot.MAIN)) {
-            allLenses.firstOrNull { it.id == "0" }?.let { slotMap[LensSlot.MAIN] = it }
-        }
-        if (!slotMap.containsKey(LensSlot.UW)) {
-            allLenses.firstOrNull { it.id == "2" }?.let { slotMap[LensSlot.UW] = it }
-        }
-        if (!slotMap.containsKey(LensSlot.TELE_3X)) {
-            allLenses.firstOrNull { it.id == "52" }?.let { slotMap[LensSlot.TELE_3X] = it }
-        }
-        if (!slotMap.containsKey(LensSlot.TELE_10X)) {
-            allLenses.firstOrNull { it.id == "54" }?.let { slotMap[LensSlot.TELE_10X] = it }
         }
     }
 

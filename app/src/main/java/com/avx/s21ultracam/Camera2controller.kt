@@ -106,8 +106,10 @@ class Camera2Controller(
             currentLens = lens
             activeRaw = enableRaw && lens.supportsRaw && !lens.isFront
 
+            var acquired = false
             try {
-                if (!openCloseLock.tryAcquire(2500, TimeUnit.MILLISECONDS)) {
+                acquired = openCloseLock.tryAcquire(2500, TimeUnit.MILLISECONDS)
+                if (!acquired) {
                     onStatus("BUSY")
                     return@post
                 }
@@ -140,8 +142,8 @@ class Camera2Controller(
                     }
                 }, handler)
             } catch (e: Exception) {
-                openCloseLock.release()
-                onStatus("FAIL")
+                if (acquired) openCloseLock.release()
+                onStatus("OPEN ERR")
             }
         }
     }
@@ -152,102 +154,115 @@ class Camera2Controller(
         val handler = bgHandler ?: return
         val surfaceTexture = textureView.surfaceTexture ?: return
 
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+        try {
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: run {
+                onStatus("NO MAP")
+                return
+            }
 
-        // Choose stable 4:3 preview size <= 1920x1440 to keep SD888 smooth & cool
-        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java) ?: arrayOf(Size(1440, 1080))
-        val previewSize = previewSizes
-            .filter { it.width <= 1920 && it.height <= 1440 && abs((it.width.toFloat() / it.height) - (4f / 3f)) < 0.1f }
-            .maxByOrNull { it.width * it.height }
-            ?: previewSizes.first()
+            // Cap preview at 1440x1080 4:3 for stable aux telephoto stream config on SD888
+            val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)
+                ?: arrayOf(Size(1280, 960))
+            val previewSize = previewSizes
+                .filter { it.width <= 1440 && it.height <= 1080 && abs((it.width.toFloat() / it.height) - (4f / 3f)) < 0.1f }
+                .maxByOrNull { it.width * it.height }
+                ?: previewSizes.first()
 
-        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
-        val previewSurface = Surface(surfaceTexture)
+            surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+            val previewSurface = Surface(surfaceTexture)
 
-        val jpegSizes = map.getOutputSizes(ImageFormat.JPEG) ?: arrayOf(Size(4000, 3000))
-        val jpegSize = jpegSizes
-            .filter { abs((it.width.toFloat() / it.height) - (4f / 3f)) < 0.1f }
-            .maxByOrNull { it.width * it.height }
-            ?: jpegSizes.maxByOrNull { it.width * it.height }!!
+            val jpegSizes = map.getOutputSizes(ImageFormat.JPEG) ?: arrayOf(Size(4000, 3000))
+            val jpegSize = jpegSizes
+                .filter { abs((it.width.toFloat() / it.height) - (4f / 3f)) < 0.1f }
+                .maxByOrNull { it.width * it.height }
+                ?: jpegSizes.maxByOrNull { it.width * it.height }
+                ?: Size(4000, 3000)
 
-        jpegReader?.close()
-        jpegReader = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2).apply {
-            setOnImageAvailableListener({ reader ->
-                val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                val buffer = img.planes[0].buffer
-                val bytes = ByteArray(buffer.remaining())
-                buffer.get(bytes)
-                img.close()
+            jpegReader?.close()
+            jpegReader = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2).apply {
+                setOnImageAvailableListener({ reader ->
+                    val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    val buffer = img.planes[0].buffer
+                    val bytes = ByteArray(buffer.remaining())
+                    buffer.get(bytes)
+                    img.close()
 
-                val processed = ImageProcessor.processJpeg(bytes, ispMode)
-                val uri = saveJpeg(processed, currentLens?.id ?: "x", ispMode.label)
-                if (uri != null) {
-                    onPhotoSaved(uri, "SAVED")
+                    val processed = ImageProcessor.processJpeg(bytes, ispMode)
+                    val uri = saveJpeg(processed, currentLens?.id ?: "x", ispMode.label)
+                    if (uri != null) {
+                        onPhotoSaved(uri, "SAVED")
+                    } else {
+                        onStatus("SAVE ERR")
+                    }
+                }, handler)
+            }
+
+            val outputs = mutableListOf<Surface>(previewSurface, jpegReader!!.surface)
+
+            rawReader?.close()
+            rawReader = null
+            if (activeRaw) {
+                val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
+                if (!rawSizes.isNullOrEmpty()) {
+                    val rawSize = rawSizes.maxByOrNull { it.width * it.height }
+                    if (rawSize != null) {
+                        rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
+                            setOnImageAvailableListener({ reader ->
+                                pendingRawImage?.close()
+                                pendingRawImage = reader.acquireLatestImage()
+                                tryFlushDng()
+                            }, handler)
+                        }
+                        outputs.add(rawReader!!.surface)
+                    } else {
+                        activeRaw = false
+                    }
                 } else {
-                    onStatus("SAVE ERR")
+                    activeRaw = false
                 }
-            }, handler)
-        }
+            }
 
-        val outputs = mutableListOf<Surface>(previewSurface, jpegReader!!.surface)
+            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(previewSurface)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evOffsetSteps)
+            }
+            previewRequestBuilder = builder
 
-        rawReader?.close()
-        rawReader = null
-        if (activeRaw) {
-            val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
-            if (!rawSizes.isNullOrEmpty()) {
-                val rawSize = rawSizes.maxByOrNull { it.width * it.height }!!
-                rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
-                    setOnImageAvailableListener({ reader ->
-                        pendingRawImage?.close()
-                        pendingRawImage = reader.acquireLatestImage()
-                        tryFlushDng()
-                    }, handler)
+            val callback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (cameraDevice == null) return
+                    captureSession = session
+                    try {
+                        session.setRepeatingRequest(builder.build(), null, handler)
+                        onStatus("READY")
+                    } catch (_: Exception) {
+                        onStatus("PREV ERR")
+                    }
                 }
-                outputs.add(rawReader!!.surface)
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    onStatus("CFG FAIL")
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val configs = outputs.map { OutputConfiguration(it) }
+                val sessionConfig = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    configs,
+                    sessionExecutor,
+                    callback
+                )
+                camera.createCaptureSession(sessionConfig)
             } else {
-                activeRaw = false
+                @Suppress("DEPRECATION")
+                camera.createCaptureSession(outputs, callback, handler)
             }
-        }
-
-        val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-            addTarget(previewSurface)
-            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evOffsetSteps)
-        }
-        previewRequestBuilder = builder
-
-        val callback = object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(session: CameraCaptureSession) {
-                if (cameraDevice == null) return
-                captureSession = session
-                try {
-                    session.setRepeatingRequest(builder.build(), null, handler)
-                    onStatus("READY")
-                } catch (_: Exception) {
-                    onStatus("PREV ERR")
-                }
-            }
-
-            override fun onConfigureFailed(session: CameraCaptureSession) {
-                onStatus("CFG FAIL")
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val configs = outputs.map { OutputConfiguration(it) }
-            val sessionConfig = SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR,
-                configs,
-                sessionExecutor,
-                callback
-            )
-            camera.createCaptureSession(sessionConfig)
-        } else {
-            @Suppress("DEPRECATION")
-            camera.createCaptureSession(outputs, callback, handler)
+        } catch (e: Exception) {
+            onStatus("CFG ERR")
         }
     }
 
