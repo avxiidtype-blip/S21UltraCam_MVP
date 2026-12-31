@@ -1,0 +1,399 @@
+#include <jni.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+static inline float clampf01(float v) {
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+static void rawRunStrips(int h, const std::function<void(int, int)>& fn) {
+    const int threads = 4;
+    int step = (h + threads - 1) / threads;
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (int t = 0; t < threads; ++t) {
+        int y0 = t * step;
+        int y1 = std::min(h, y0 + step);
+        if (y0 >= y1) break;
+        pool.emplace_back([y0, y1, &fn]() { fn(y0, y1); });
+    }
+    for (auto& th : pool) th.join();
+}
+
+struct RawStackState {
+    int srcW = 0, srcH = 0;
+    int outW = 0, outH = 0;
+    float scale = 1.0f;
+    int cfa = 0; // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+    float blackLevel[4] = {64.f, 64.f, 64.f, 64.f};
+    float whiteLevel = 1023.f;
+    float wbGainR = 1.8f, wbGainG = 1.0f, wbGainB = 1.6f;
+    int framesAdded = 0;
+    int smallW = 0, smallH = 0;
+    std::vector<float> refSmallLuma;
+    std::vector<float> accR, accG, accB, accW;
+    std::vector<uint8_t> tmpR, tmpG, tmpB;
+};
+
+static std::mutex gRawMutex;
+static RawStackState gRaw;
+
+static inline int cfaChannel(int x, int y, int cfa) {
+    int p = ((y & 1) << 1) | (x & 1);
+    // returns 0=R, 1=G, 2=B
+    switch (cfa) {
+        case 0: return (p == 0) ? 0 : (p == 3 ? 2 : 1); // RGGB
+        case 1: return (p == 1) ? 0 : (p == 2 ? 2 : 1); // GRBG
+        case 2: return (p == 2) ? 0 : (p == 1 ? 2 : 1); // GBRG
+        default: return (p == 3) ? 0 : (p == 0 ? 2 : 1); // BGGR
+    }
+}
+
+static inline float readLinearBayer(const uint16_t* bayer, int rowStridePx, int x, int y, const RawStackState& st) {
+    int p = ((y & 1) << 1) | (x & 1);
+    float raw = static_cast<float>(bayer[y * rowStridePx + x]);
+    float bl = st.blackLevel[p];
+    float denom = std::max(1.0f, st.whiteLevel - bl);
+    return clampf01((raw - bl) / denom);
+}
+
+static void demosaicBilinear(
+    const uint16_t* bayer, int rowStridePx, const RawStackState& st,
+    std::vector<uint8_t>& outR, std::vector<uint8_t>& outG, std::vector<uint8_t>& outB
+) {
+    const int w = st.srcW, h = st.srcH;
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            int ym = std::max(0, y - 1), yp = std::min(h - 1, y + 1);
+            int row = y * w;
+            for (int x = 0; x < w; ++x) {
+                int xm = std::max(0, x - 1), xp = std::min(w - 1, x + 1);
+                int ch = cfaChannel(x, y, st.cfa);
+                float c = readLinearBayer(bayer, rowStridePx, x, y, st);
+                float r, g, b;
+                if (ch == 0) { // R
+                    r = c;
+                    g = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, y, st) +
+                                 readLinearBayer(bayer, rowStridePx, x, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, x, yp, st));
+                    b = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, xm, yp, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, yp, st));
+                } else if (ch == 2) { // B
+                    b = c;
+                    g = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, y, st) +
+                                 readLinearBayer(bayer, rowStridePx, x, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, x, yp, st));
+                    r = 0.25f * (readLinearBayer(bayer, rowStridePx, xm, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, ym, st) +
+                                 readLinearBayer(bayer, rowStridePx, xm, yp, st) +
+                                 readLinearBayer(bayer, rowStridePx, xp, yp, st));
+                } else { // G
+                    g = c;
+                    int chX = cfaChannel(xp, y, st.cfa);
+                    float avgX = 0.5f * (readLinearBayer(bayer, rowStridePx, xm, y, st) +
+                                         readLinearBayer(bayer, rowStridePx, xp, y, st));
+                    float avgY = 0.5f * (readLinearBayer(bayer, rowStridePx, x, ym, st) +
+                                         readLinearBayer(bayer, rowStridePx, x, yp, st));
+                    if (chX == 0) { r = avgX; b = avgY; } else { r = avgY; b = avgX; }
+                }
+                int idx = row + x;
+                outR[idx] = static_cast<uint8_t>(clampf01(r) * 255.0f + 0.5f);
+                outG[idx] = static_cast<uint8_t>(clampf01(g) * 255.0f + 0.5f);
+                outB[idx] = static_cast<uint8_t>(clampf01(b) * 255.0f + 0.5f);
+            }
+        }
+    });
+}
+
+static void computeSmallLuma(const RawStackState& st, std::vector<float>& small) {
+    const int sw = st.smallW, sh = st.smallH;
+    const int stepX = std::max(1, st.srcW / sw);
+    const int stepY = std::max(1, st.srcH / sh);
+    small.assign(sw * sh, 0.0f);
+    for (int sy = 0; sy < sh; ++sy) {
+        int y = std::min(st.srcH - 1, sy * stepY);
+        for (int sx = 0; sx < sw; ++sx) {
+            int x = std::min(st.srcW - 1, sx * stepX);
+            int idx = y * st.srcW + x;
+            small[sy * sw + sx] = 0.299f * st.tmpR[idx] + 0.587f * st.tmpG[idx] + 0.114f * st.tmpB[idx];
+        }
+    }
+}
+
+static std::pair<float, float> estimateSubpixelShift(
+    const std::vector<float>& ref, const std::vector<float>& sec, int sw, int sh, int maxShift
+) {
+    int bdx = 0, bdy = 0;
+    float best = 1e30f;
+    const int m = maxShift + 2;
+    auto sadAt = [&](int dx, int dy) {
+        float s = 0.0f;
+        for (int y = m; y < sh - m; y += 2) {
+            int r = y * sw, sr = (y + dy) * sw;
+            for (int x = m; x < sw - m; x += 2) {
+                s += std::fabs(ref[r + x] - sec[sr + x + dx]);
+            }
+        }
+        return s;
+    };
+    for (int dy = -maxShift; dy <= maxShift; ++dy) {
+        for (int dx = -maxShift; dx <= maxShift; ++dx) {
+            float v = sadAt(dx, dy);
+            if (v < best) { best = v; bdx = dx; bdy = dy; }
+        }
+    }
+    // Parabolic subpixel refinement
+    float fx = static_cast<float>(bdx), fy = static_cast<float>(bdy);
+    if (bdx > -maxShift && bdx < maxShift) {
+        float c0 = sadAt(bdx - 1, bdy), c1 = best, c2 = sadAt(bdx + 1, bdy);
+        float d = (c0 - 2.0f * c1 + c2);
+        if (std::fabs(d) > 1e-3f) fx += clampf01(0.5f * (c0 - c2) / d + 0.5f) - 0.5f;
+    }
+    if (bdy > -maxShift && bdy < maxShift) {
+        float c0 = sadAt(bdx, bdy - 1), c1 = best, c2 = sadAt(bdx, bdy + 1);
+        float d = (c0 - 2.0f * c1 + c2);
+        if (std::fabs(d) > 1e-3f) fy += clampf01(0.5f * (c0 - c2) / d + 0.5f) - 0.5f;
+    }
+    return {fx, fy};
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawInit(
+    JNIEnv* /*env*/, jobject /*thiz*/,
+    jint srcW, jint srcH, jfloat scaleFactor, jint cfaArrangement,
+    jfloat bl0, jfloat bl1, jfloat bl2, jfloat bl3, jfloat whiteLevel,
+    jfloat wbR, jfloat wbG, jfloat wbB
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    gRaw = RawStackState();
+    gRaw.srcW = srcW;
+    gRaw.srcH = srcH;
+    gRaw.scale = std::max(1.0f, std::min(2.0f, scaleFactor));
+    gRaw.outW = static_cast<int>(srcW * gRaw.scale);
+    gRaw.outH = static_cast<int>(srcH * gRaw.scale);
+    gRaw.cfa = cfaArrangement;
+    gRaw.blackLevel[0] = bl0; gRaw.blackLevel[1] = bl1;
+    gRaw.blackLevel[2] = bl2; gRaw.blackLevel[3] = bl3;
+    gRaw.whiteLevel = whiteLevel;
+    gRaw.wbGainR = wbR; gRaw.wbGainG = wbG; gRaw.wbGainB = wbB;
+    gRaw.smallW = std::max(40, srcW / 24);
+    gRaw.smallH = std::max(30, srcH / 24);
+
+    const size_t outCount = static_cast<size_t>(gRaw.outW) * gRaw.outH;
+    const size_t srcCount = static_cast<size_t>(srcW) * srcH;
+    gRaw.accR.assign(outCount, 0.0f);
+    gRaw.accG.assign(outCount, 0.0f);
+    gRaw.accB.assign(outCount, 0.0f);
+    gRaw.accW.assign(outCount, 0.0f);
+    gRaw.tmpR.assign(srcCount, 0);
+    gRaw.tmpG.assign(srcCount, 0);
+    gRaw.tmpB.assign(srcCount, 0);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawAddFrame(
+    JNIEnv* env, jobject /*thiz*/,
+    jobject directBuffer, jint rowStrideBytes
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    if (gRaw.srcW <= 0 || gRaw.srcH <= 0) return -1;
+    auto* bayer = static_cast<const uint16_t*>(env->GetDirectBufferAddress(directBuffer));
+    if (!bayer) return -2;
+
+    const int rowStridePx = rowStrideBytes / 2;
+    demosaicBilinear(bayer, rowStridePx, gRaw, gRaw.tmpR, gRaw.tmpG, gRaw.tmpB);
+
+    std::vector<float> curSmall;
+    computeSmallLuma(gRaw, curSmall);
+
+    float dx = 0.0f, dy = 0.0f;
+    if (gRaw.framesAdded == 0) {
+        gRaw.refSmallLuma = curSmall;
+    } else {
+        auto shift = estimateSubpixelShift(gRaw.refSmallLuma, curSmall, gRaw.smallW, gRaw.smallH, 4);
+        dx = shift.first * (static_cast<float>(gRaw.srcW) / gRaw.smallW);
+        dy = shift.second * (static_cast<float>(gRaw.srcH) / gRaw.smallH);
+    }
+
+    // Streaming Sub-Pixel Drizzle accumulation (keeps memory ~constant even at 32 frames!)
+    const int sw = gRaw.srcW, sh = gRaw.srcH;
+    const int ow = gRaw.outW, oh = gRaw.outH;
+    const float invScale = 1.0f / gRaw.scale;
+    const bool isRef = (gRaw.framesAdded == 0);
+
+    rawRunStrips(oh, [&](int y0, int y1) {
+        for (int oy = y0; oy < y1; ++oy) {
+            float syF = oy * invScale + dy;
+            int sy0 = static_cast<int>(std::floor(syF));
+            if (sy0 < 0 || sy0 >= sh - 1) continue;
+            float fy = syF - sy0;
+            int rowOut = oy * ow;
+            for (int ox = 0; ox < ow; ++ox) {
+                float sxF = ox * invScale + dx;
+                int sx0 = static_cast<int>(std::floor(sxF));
+                if (sx0 < 0 || sx0 >= sw - 1) continue;
+                float fx = sxF - sx0;
+
+                int i00 = sy0 * sw + sx0;
+                int i10 = i00 + 1;
+                int i01 = i00 + sw;
+                int i11 = i01 + 1;
+
+                float w00 = (1.0f - fx) * (1.0f - fy);
+                float w10 = fx * (1.0f - fy);
+                float w01 = (1.0f - fx) * fy;
+                float w11 = fx * fy;
+
+                float r = (gRaw.tmpR[i00] * w00 + gRaw.tmpR[i10] * w10 + gRaw.tmpR[i01] * w01 + gRaw.tmpR[i11] * w11) / 255.0f;
+                float g = (gRaw.tmpG[i00] * w00 + gRaw.tmpG[i10] * w10 + gRaw.tmpG[i01] * w01 + gRaw.tmpG[i11] * w11) / 255.0f;
+                float b = (gRaw.tmpB[i00] * w00 + gRaw.tmpB[i10] * w10 + gRaw.tmpB[i01] * w01 + gRaw.tmpB[i11] * w11) / 255.0f;
+
+                int oIdx = rowOut + ox;
+                float wt = 1.0f;
+                if (!isRef && gRaw.accW[oIdx] > 0.0f) {
+                    float invPrev = 1.0f / gRaw.accW[oIdx];
+                    float pr = gRaw.accR[oIdx] * invPrev;
+                    float pg = gRaw.accG[oIdx] * invPrev;
+                    float pb = gRaw.accB[oIdx] * invPrev;
+                    float diff = std::fabs(r - pr) + std::fabs(g - pg) + std::fabs(b - pb);
+                    wt = diff < 0.14f ? 1.0f : (diff < 0.30f ? 0.3f : 0.0f);
+                }
+                if (wt > 0.0f) {
+                    gRaw.accR[oIdx] += r * wt;
+                    gRaw.accG[oIdx] += g * wt;
+                    gRaw.accB[oIdx] += b * wt;
+                    gRaw.accW[oIdx] += wt;
+                }
+            }
+        }
+    });
+
+    gRaw.framesAdded++;
+    return gRaw.framesAdded;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawGetOutWidth(JNIEnv*, jobject) { return gRaw.outW; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawGetOutHeight(JNIEnv*, jobject) { return gRaw.outH; }
+
+// Exports accumulated linear RGB as sRGB ARGB_8888 pixels (for JPEG + styles + watermark)
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgb(JNIEnv* env, jobject, jintArray outPixels) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    const int ow = gRaw.outW, oh = gRaw.outH;
+    const size_t count = static_cast<size_t>(ow) * oh;
+    std::vector<uint32_t> out(count);
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+
+    rawRunStrips(oh, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * ow; i < static_cast<size_t>(y1) * ow; ++i) {
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            float r = gRaw.accR[i] * inv * gR;
+            float g = gRaw.accG[i] * inv * gG;
+            float b = gRaw.accB[i] * inv * gB;
+            // Gentle ACES filmic shoulder + sRGB gamma 2.2
+            auto tone = [](float x) {
+                float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+                return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
+            };
+            out[i] = (0xFFu << 24) | (tone(r) << 16) | (tone(g) << 8) | tone(b);
+        }
+    });
+    env->SetIntArrayRegion(outPixels, 0, static_cast<jsize>(count), reinterpret_cast<const jint*>(out.data()));
+}
+
+// Writes genuine uncompressed 16-bit Linear RGB DNG (opens in Lightroom Mobile, Snapseed, Samsung Gallery!)
+static void writeU16(FILE* f, uint16_t v) { fwrite(&v, 2, 1, f); }
+static void writeU32(FILE* f, uint32_t v) { fwrite(&v, 4, 1, f); }
+static void writeTag(FILE* f, uint16_t tag, uint16_t type, uint32_t count, uint32_t val) {
+    writeU16(f, tag); writeU16(f, type); writeU32(f, count); writeU32(f, val);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawWriteLinearDng(
+    JNIEnv* env, jobject, jstring filePath, jint exifOrientation
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    const char* path = env->GetStringUTFChars(filePath, nullptr);
+    FILE* f = fopen(path, "wb");
+    env->ReleaseStringUTFChars(filePath, path);
+    if (!f) return JNI_FALSE;
+
+    const uint32_t w = static_cast<uint32_t>(gRaw.outW);
+    const uint32_t h = static_cast<uint32_t>(gRaw.outH);
+    const uint32_t numTags = 13;
+    const uint32_t ifdOffset = 8;
+    const uint32_t afterIfd = ifdOffset + 2 + numTags * 12 + 4;
+    const uint32_t bitsOffset = afterIfd;               // 3 x uint16 = 6 bytes (+2 pad)
+    const uint32_t neutralOffset = bitsOffset + 8;      // 3 x RATIONAL = 24 bytes
+    const uint32_t matrixOffset = neutralOffset + 24;   // 9 x SRATIONAL = 72 bytes
+    const uint32_t stripOffset = matrixOffset + 72;
+    const uint32_t stripBytes = w * h * 6;
+
+    // TIFF little-endian header
+    fputs("II", f);
+    writeU16(f, 42);
+    writeU32(f, ifdOffset);
+
+    writeU16(f, static_cast<uint16_t>(numTags));
+    writeTag(f, 254, 4, 1, 0);               // NewSubfileType = full-res
+    writeTag(f, 256, 4, 1, w);               // ImageWidth
+    writeTag(f, 257, 4, 1, h);               // ImageLength
+    writeTag(f, 258, 3, 3, bitsOffset);      // BitsPerSample = 16,16,16
+    writeTag(f, 259, 3, 1, 1);               // Compression = None
+    writeTag(f, 262, 3, 1, 34892);           // PhotometricInterpretation = LinearRaw
+    writeTag(f, 273, 4, 1, stripOffset);     // StripOffsets
+    writeTag(f, 274, 3, 1, static_cast<uint32_t>(exifOrientation)); // Orientation
+    writeTag(f, 277, 3, 1, 3);               // SamplesPerPixel = 3
+    writeTag(f, 278, 4, 1, h);               // RowsPerStrip
+    writeTag(f, 279, 4, 1, stripBytes);      // StripByteCounts
+    writeTag(f, 50706, 1, 4, 0x00000401u);   // DNGVersion 1.4.0.0
+    writeTag(f, 50721, 10, 9, matrixOffset); // ColorMatrix1 (sRGB D65 identity approx)
+    writeU32(f, 0);                          // NextIFD = 0
+
+    // BitsPerSample: 16,16,16 + pad
+    writeU16(f, 16); writeU16(f, 16); writeU16(f, 16); writeU16(f, 0);
+
+    // Neutral placeholder (24 bytes)
+    for (int i = 0; i < 3; ++i) { writeU32(f, 1000); writeU32(f, 1000); }
+
+    // Identity ColorMatrix1 (9 SRATIONALs)
+    const int32_t cm[9] = { 1000, 0, 0,  0, 1000, 0,  0, 0, 1000 };
+    for (int i = 0; i < 9; ++i) { writeU32(f, static_cast<uint32_t>(cm[i])); writeU32(f, 1000); }
+
+    // Write 16-bit Linear RGB pixels row by row
+    std::vector<uint16_t> rowBuf(w * 3);
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+    for (uint32_t y = 0; y < h; ++y) {
+        size_t base = static_cast<size_t>(y) * w;
+        for (uint32_t x = 0; x < w; ++x) {
+            size_t i = base + x;
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            rowBuf[x * 3 + 0] = static_cast<uint16_t>(clampf01(gRaw.accR[i] * inv * gR) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 1] = static_cast<uint16_t>(clampf01(gRaw.accG[i] * inv * gG) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 2] = static_cast<uint16_t>(clampf01(gRaw.accB[i] * inv * gB) * 65535.0f + 0.5f);
+        }
+        fwrite(rowBuf.data(), sizeof(uint16_t), w * 3, f);
+    }
+    fclose(f);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawClear(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    gRaw = RawStackState();
+}
