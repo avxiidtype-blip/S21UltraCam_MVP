@@ -490,16 +490,18 @@ class Camera2Controller(
         } catch (_: Exception) {} finally { img.close() }
     }
 
-    private fun saveJpeg(bytes: ByteArray, lensId: String, mode: String): Uri? = try {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "ULTRACAM_${timestamp()}_ID${lensId}_${mode}.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-        uri
-    } catch (_: Exception) { null }
+    private fun saveJpeg(bytes: ByteArray, lensId: String, mode: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "ULTRACAM_${timestamp()}_ID${lensId}_${mode}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            uri
+        } catch (_: Exception) { null }
+    }
 
     private fun timestamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 

@@ -456,7 +456,7 @@ class MainActivity : AppCompatActivity() {
                     swatchRow.addView(TextView(this).apply {
                         text = if (sel) "✓" else ""; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                         background = roundedBg(col, 18f, if (sel) th.text else 0, if (sel) 2.5f else 0f)
-                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginHorizontal = dp(6) }
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6); marginEnd = dp(6) }
                         setOnClickListener { prefs.accentColor = col; applyThemeAndAccent(); buildOptionsScreen() }
                     })
                 }
