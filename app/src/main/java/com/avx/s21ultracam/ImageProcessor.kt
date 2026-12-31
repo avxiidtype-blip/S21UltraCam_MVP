@@ -4,20 +4,31 @@ import android.graphics.*
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.Random
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.*
 
-enum class IspMode(val label: String) {
-    STD("STD"),
-    NAT("NAT"),
-    FILM("FILM"),
-    BW("B&W")
+enum class IspMode(val label: String, val desc: String) {
+    LEICA("Leica", "Плотный контраст, глубокий чёрный и лёгкая виньетка"),
+    KODAK("Kodak", "Тёплая плёнка, мягкий подъём чёрного и микро-зерно"),
+    FUJI("Fuji", "Чистое голубое небо, спокойная зелень и киношный тон"),
+    NAT("Натур.", "Чистая картинка без перешарпа Samsung"),
+    BW("Ч/Б", "Контрастный репортажный монохром")
+}
+
+enum class WatermarkStyle(val label: String) {
+    CLASSIC("Классика (белая)"),
+    DARK("Dark Gallery (тёмная)"),
+    MINIMAL("Минимал (поверх фото)"),
+    OFF("Выкл")
 }
 
 data class LensProfile(
     val chromaDenoise: Float,
     val lumaDenoise: Float,
+    val dehazeStrength: Float,
     val sharpenAmount: Float,
-    val saturation: Float,
     val apertureLabel: String,
     val focalEqLabel: String
 )
@@ -25,9 +36,11 @@ data class LensProfile(
 data class ProcessConfig(
     val mode: IspMode,
     val adaptiveHdr: Boolean,
+    val nightMode: Boolean,
+    val dehaze: Boolean,
     val smartDenoise: Boolean,
-    val superRes2x: Boolean,
-    val watermark: Boolean,
+    val watermarkStyle: WatermarkStyle,
+    val watermarkSignature: String,
     val lensId: String,
     val isoUsed: Int,
     val shutterNs: Long
@@ -35,14 +48,16 @@ data class ProcessConfig(
 
 object ImageProcessor {
 
-    private fun profileForLens(lensId: String): LensProfile = when (lensId) {
-        "2" -> LensProfile(chromaDenoise = 0.65f, lumaDenoise = 0.28f, sharpenAmount = 0.30f, saturation = 0.94f, apertureLabel = "f/2.2", focalEqLabel = "13mm")
-        "52" -> LensProfile(chromaDenoise = 0.72f, lumaDenoise = 0.32f, sharpenAmount = 0.38f, saturation = 0.95f, apertureLabel = "f/2.4", focalEqLabel = "70mm")
-        "54" -> LensProfile(chromaDenoise = 0.80f, lumaDenoise = 0.36f, sharpenAmount = 0.44f, saturation = 0.96f, apertureLabel = "f/4.9", focalEqLabel = "240mm")
-        else -> LensProfile(chromaDenoise = 0.55f, lumaDenoise = 0.20f, sharpenAmount = 0.25f, saturation = 0.93f, apertureLabel = "f/1.8", focalEqLabel = "24mm")
+    private val workerPool = Executors.newFixedThreadPool(4)
+
+    fun profileForLens(lensId: String): LensProfile = when (lensId) {
+        "2" -> LensProfile(0.65f, 0.25f, 0.16f, 0.26f, "f/2.2", "13mm")
+        "52" -> LensProfile(0.75f, 0.30f, 0.34f, 0.38f, "f/2.4", "70mm")
+        "54" -> LensProfile(0.84f, 0.36f, 0.44f, 0.46f, "f/4.9", "240mm")
+        else -> LensProfile(0.58f, 0.18f, 0.14f, 0.22f, "f/1.8", "24mm")
     }
 
-    /** Decode JPEG honoring EXIF rotation so 0.6x / 1x / 3x / 10x photos are always upright. */
+    /** Decode JPEG honoring EXIF rotation so vertical shots stay vertical. */
     fun decodeUpright(jpegBytes: ByteArray): Bitmap? {
         val orientation = try {
             ExifInterface(ByteArrayInputStream(jpegBytes))
@@ -50,7 +65,6 @@ object ImageProcessor {
         } catch (_: Exception) {
             ExifInterface.ORIENTATION_NORMAL
         }
-
         val raw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return null
         val matrix = Matrix()
         when (orientation) {
@@ -66,52 +80,98 @@ object ImageProcessor {
         return rotated
     }
 
-    /** Full flagship pipeline: merge -> Super-Res 2x -> Adaptive HDR -> Smart NR -> Sharpen -> Color -> Watermark. */
-    fun processFrames(frames: List<Bitmap>, config: ProcessConfig): ByteArray {
-        val base = if (frames.size > 1) {
-            mergeFramesAligned(frames)
+    /** Fast gradient sharpness score — selects sharpest frame in burst to counter telephoto shake. */
+    private fun sharpnessScore(bmp: Bitmap): Long {
+        val small = Bitmap.createScaledBitmap(bmp, 160, 120, false)
+        val w = small.width
+        val h = small.height
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        small.recycle()
+        var score = 0L
+        for (y in 1 until h - 1) {
+            val r = y * w
+            for (x in 1 until w - 1) {
+                val c = (px[r + x] shr 8) and 0xFF
+                val l = (px[r + x - 1] shr 8) and 0xFF
+                val ri = (px[r + x + 1] shr 8) and 0xFF
+                val u = (px[r - w + x] shr 8) and 0xFF
+                val d = (px[r + w + x] shr 8) and 0xFF
+                val lap = abs(4 * c - l - ri - u - d)
+                score += lap * lap
+            }
+        }
+        return score
+    }
+
+    fun processFrames(
+        frames: List<Bitmap>,
+        config: ProcessConfig,
+        onProgress: (Int, String) -> Unit
+    ): ByteArray {
+        val profile = profileForLens(config.lensId)
+
+        // 1. Sharpest-frame selection & multi-frame align/merge
+        val working: Bitmap = if (frames.size > 1) {
+            onProgress(32, "Выбор резкого кадра")
+            val sorted = frames.sortedByDescending { sharpnessScore(it) }
+            val keepCount = (sorted.size - 1).coerceAtLeast(2)
+            val chosen = sorted.take(keepCount)
+            onProgress(46, "Выравнивание ${chosen.size} кадров")
+            mergeFramesAligned(chosen)
         } else {
+            onProgress(45, "Подготовка")
             frames.first().copy(Bitmap.Config.ARGB_8888, true)
         }
 
-        var working = base
-        val profile = profileForLens(config.lensId)
+        val w = working.width
+        val h = working.height
+        val count = w * h
+        val px = IntArray(count)
+        working.getPixels(px, 0, w, 0, 0, w, h)
 
-        // Optional Super-Res 2x upscale (targets 3x / 10x detail boost)
-        if (config.superRes2x) {
-            val targetW = (working.width * 1.6f).toInt().coerceAtMost(4800)
-            val targetH = (working.height * 1.6f).toInt().coerceAtMost(3600)
-            val scaled = Bitmap.createScaledBitmap(working, targetW, targetH, true)
-            if (scaled !== working) working.recycle()
-            working = scaled
+        // 2. Dehaze + Adaptive HDR analysis
+        if (config.dehaze || config.adaptiveHdr) {
+            onProgress(62, if (config.dehaze) "Антидымка и HDR" else "Адаптивный HDR")
+            applyDehazeAndTone(px, w, h, profile, config)
         }
 
-        val needsPixelPass = config.adaptiveHdr || config.smartDenoise || config.mode != IspMode.STD || config.superRes2x
-        if (needsPixelPass) {
-            applyComputationalPass(working, profile, config)
+        // 3. Multi-threaded Smart Edge-Aware Split Denoise (stronger in shadows)
+        if (config.smartDenoise) {
+            onProgress(74, "Умный шумодав")
+            applySplitDenoiseMt(px, w, h, profile, config.nightMode)
         }
 
-        if (config.watermark) {
-            working = drawWatermark(working, profile, config)
+        // 4. Strong, unmistakably distinct Camera Look / Color Grading + Vignette + Film Grain
+        onProgress(86, "Стиль ${config.mode.label}")
+        applyDistinctStyleMt(px, w, h, config.mode, profile)
+
+        // 5. Gentle micro-contrast sharpen
+        if (profile.sharpenAmount > 0.05f) {
+            applySharpenMt(px, w, h, profile.sharpenAmount)
         }
 
+        working.setPixels(px, 0, w, 0, 0, w, h)
+
+        // 6. Samsung-style Watermark
+        var finalBmp = working
+        if (config.watermarkStyle != WatermarkStyle.OFF) {
+            onProgress(94, "Водяной знак")
+            finalBmp = drawWatermark(finalBmp, profile, config)
+        }
+
+        onProgress(98, "Сохранение")
         val baos = ByteArrayOutputStream()
-        working.compress(Bitmap.CompressFormat.JPEG, 96, baos)
-        working.recycle()
+        finalBmp.compress(Bitmap.CompressFormat.JPEG, 96, baos)
+        finalBmp.recycle()
         return baos.toByteArray()
     }
 
-    /**
-     * Multi-frame alignment & ghost-rejecting robust merge.
-     * Aligns each secondary frame to frame 0 using a fast 8x8 luma tile SAD search,
-     * then averages pixels while down-weighting moving objects to prevent ghosting.
-     */
     private fun mergeFramesAligned(frames: List<Bitmap>): Bitmap {
         val ref = frames[0]
         val w = ref.width
         val h = ref.height
         val count = w * h
-
         val refPx = IntArray(count)
         ref.getPixels(refPx, 0, w, 0, 0, w, h)
 
@@ -119,96 +179,82 @@ object ImageProcessor {
         val accG = FloatArray(count)
         val accB = FloatArray(count)
         val accW = FloatArray(count)
-
         for (i in 0 until count) {
             val p = refPx[i]
             accR[i] = ((p shr 16) and 0xFF).toFloat()
             accG[i] = ((p shr 8) and 0xFF).toFloat()
             accB[i] = (p and 0xFF).toFloat()
-            accW[i] = 1.0f
+            accW[i] = 1f
         }
 
-        // Downsampled reference for fast shift estimation
-        val sw = (w / 8).coerceAtLeast(32)
-        val sh = (h / 8).coerceAtLeast(32)
-        val refSmall = Bitmap.createScaledBitmap(ref, sw, sh, false)
-        val refSmallLuma = toLumaArray(refSmall)
-        refSmall.recycle()
+        val sw = (w / 10).coerceAtLeast(32)
+        val sh = (h / 10).coerceAtLeast(32)
+        val refS = Bitmap.createScaledBitmap(ref, sw, sh, false)
+        val refLuma = toLuma(refS)
+        refS.recycle()
 
         val secPx = IntArray(count)
-        for (fIdx in 1 until frames.size) {
-            val sec = frames[fIdx]
+        for (fi in 1 until frames.size) {
+            val sec = frames[fi]
             if (sec.width != w || sec.height != h) continue
-
-            val secSmall = Bitmap.createScaledBitmap(sec, sw, sh, false)
-            val secSmallLuma = toLumaArray(secSmall)
-            secSmall.recycle()
-
-            val (sdx, sdy) = estimateShift(refSmallLuma, secSmallLuma, sw, sh, maxShift = 4)
+            val secS = Bitmap.createScaledBitmap(sec, sw, sh, false)
+            val secLuma = toLuma(secS)
+            secS.recycle()
+            val (sdx, sdy) = estimateShift(refLuma, secLuma, sw, sh, 4)
             val dx = sdx * (w / sw)
             val dy = sdy * (h / sh)
-
             sec.getPixels(secPx, 0, w, 0, 0, w, h)
 
-            for (y in 0 until h) {
-                val sy = y + dy
-                if (sy < 0 || sy >= h) continue
-                val rowOff = y * w
-                val srcRow = sy * w
-                for (x in 0 until w) {
-                    val sx = x + dx
-                    if (sx < 0 || sx >= w) continue
-                    val di = rowOff + x
-                    val si = srcRow + sx
-
-                    val rp = refPx[di]
-                    val sp = secPx[si]
-
-                    val rr = (rp shr 16) and 0xFF
-                    val rg = (rp shr 8) and 0xFF
-                    val rb = rp and 0xFF
-
-                    val sr = (sp shr 16) and 0xFF
-                    val sg = (sp shr 8) and 0xFF
-                    val sb = sp and 0xFF
-
-                    // Ghost rejection weight (Wiener-like falloff on motion difference)
-                    val diff = abs(sr - rr) + abs(sg - rg) + abs(sb - rb)
-                    val weight = when {
-                        diff < 22 -> 1.0f
-                        diff < 55 -> 0.45f
-                        diff < 95 -> 0.12f
-                        else -> 0.0f
-                    }
-                    if (weight > 0f) {
-                        accR[di] += sr * weight
-                        accG[di] += sg * weight
-                        accB[di] += sb * weight
-                        accW[di] += weight
+            runStrips(h) { y0, y1 ->
+                for (y in y0 until y1) {
+                    val sy = y + dy
+                    if (sy < 0 || sy >= h) continue
+                    val row = y * w
+                    val srow = sy * w
+                    for (x in 0 until w) {
+                        val sx = x + dx
+                        if (sx < 0 || sx >= w) continue
+                        val di = row + x
+                        val rp = refPx[di]
+                        val sp = secPx[srow + sx]
+                        val rr = (rp shr 16) and 0xFF; val rg = (rp shr 8) and 0xFF; val rb = rp and 0xFF
+                        val sr = (sp shr 16) and 0xFF; val sg = (sp shr 8) and 0xFF; val sb = sp and 0xFF
+                        val diff = abs(sr - rr) + abs(sg - rg) + abs(sb - rb)
+                        val wt = when {
+                            diff < 24 -> 1.0f
+                            diff < 60 -> 0.4f
+                            diff < 100 -> 0.1f
+                            else -> 0f
+                        }
+                        if (wt > 0f) {
+                            accR[di] += sr * wt
+                            accG[di] += sg * wt
+                            accB[di] += sb * wt
+                            accW[di] += wt
+                        }
                     }
                 }
             }
         }
 
         val outPx = IntArray(count)
-        for (i in 0 until count) {
-            val inv = 1f / accW[i]
-            val r = (accR[i] * inv).toInt().coerceIn(0, 255)
-            val g = (accG[i] * inv).toInt().coerceIn(0, 255)
-            val b = (accB[i] * inv).toInt().coerceIn(0, 255)
-            outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        runStrips(h) { y0, y1 ->
+            for (i in y0 * w until y1 * w) {
+                val inv = 1f / accW[i]
+                val r = (accR[i] * inv).toInt().coerceIn(0, 255)
+                val g = (accG[i] * inv).toInt().coerceIn(0, 255)
+                val b = (accB[i] * inv).toInt().coerceIn(0, 255)
+                outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
         }
-
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(outPx, 0, w, 0, 0, w, h)
         return out
     }
 
-    private fun toLumaArray(bmp: Bitmap): IntArray {
-        val w = bmp.width
-        val h = bmp.height
-        val px = IntArray(w * h)
-        bmp.getPixels(px, 0, w, 0, 0, w, h)
+    private fun toLuma(bmp: Bitmap): IntArray {
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
         return IntArray(px.size) { i ->
             val p = px[i]
             (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
@@ -216,259 +262,339 @@ object ImageProcessor {
     }
 
     private fun estimateShift(ref: IntArray, sec: IntArray, w: Int, h: Int, maxShift: Int): Pair<Int, Int> {
-        var bestDx = 0
-        var bestDy = 0
-        var bestSad = Long.MAX_VALUE
-        val margin = maxShift + 4
+        var bdx = 0; var bdy = 0; var best = Long.MAX_VALUE
+        val m = maxShift + 3
         for (dy in -maxShift..maxShift) {
             for (dx in -maxShift..maxShift) {
                 var sad = 0L
-                var y = margin
-                while (y < h - margin) {
-                    val row = y * w
-                    val srow = (y + dy) * w
-                    var x = margin
-                    while (x < w - margin) {
-                        sad += abs(ref[row + x] - sec[srow + x + dx])
+                var y = m
+                while (y < h - m) {
+                    val r = y * w; val sr = (y + dy) * w
+                    var x = m
+                    while (x < w - m) {
+                        sad += abs(ref[r + x] - sec[sr + x + dx])
                         x += 2
                     }
                     y += 2
                 }
-                if (sad < bestSad) {
-                    bestSad = sad
-                    bestDx = dx
-                    bestDy = dy
-                }
+                if (sad < best) { best = sad; bdx = dx; bdy = dy }
             }
         }
-        return bestDx to bestDy
+        return bdx to bdy
     }
 
-    /**
-     * In-place Adaptive HDR tone curve + edge-aware chroma/luma denoise + gentle deconvolution sharpen.
-     */
-    private fun applyComputationalPass(bmp: Bitmap, profile: LensProfile, config: ProcessConfig) {
-        val w = bmp.width
-        val h = bmp.height
-        val count = w * h
-        val px = IntArray(count)
-        bmp.getPixels(px, 0, w, 0, 0, w, h)
-
-        // 1. Histogram analysis for Adaptive HDR
+    /** Telephoto Dehaze (dark-channel haze veil removal) + Adaptive HDR curve. */
+    private fun applyDehazeAndTone(px: IntArray, w: Int, h: Int, profile: LensProfile, config: ProcessConfig) {
         val hist = IntArray(256)
-        if (config.adaptiveHdr) {
-            for (i in 0 until count step 4) {
-                val p = px[i]
-                val y = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
-                hist[y]++
-            }
+        var darkMin = 255
+        val count = w * h
+        for (i in 0 until count step 6) {
+            val p = px[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val y = (r * 77 + g * 150 + b * 29) shr 8
+            hist[y]++
+            val mn = minOf(r, g, b)
+            if (mn < darkMin) darkMin = mn
         }
 
-        val totalSampled = (count / 4).coerceAtLeast(1)
-        var shadowP = 12
-        var highlightP = 240
-        if (config.adaptiveHdr) {
-            var acc = 0
-            for (i in 0..255) {
-                acc += hist[i]
-                if (acc >= totalSampled * 0.05) { shadowP = i; break }
-            }
-            acc = 0
-            for (i in 255 downTo 0) {
-                acc += hist[i]
-                if (acc >= totalSampled * 0.04) { highlightP = i; break }
-            }
+        val sampled = (count / 6).coerceAtLeast(1)
+        var p3 = 0; var acc = 0
+        for (i in 0..255) { acc += hist[i]; if (acc >= sampled * 0.03) { p3 = i; break } }
+        var p96 = 255; acc = 0
+        for (i in 255 downTo 0) { acc += hist[i]; if (acc >= sampled * 0.04) { p96 = i; break } }
+
+        val hazeVeil = if (config.dehaze) (p3 * profile.dehazeStrength).coerceIn(0f, 38f) else 0f
+        val span = (p96 - hazeVeil).coerceAtLeast(120f)
+        val shadowLift = when {
+            config.nightMode -> 0.24f
+            config.adaptiveHdr -> ((42 - p3).coerceIn(0, 32) / 110f)
+            else -> 0f
         }
 
-        // Dynamic shadow lift / highlight rolloff LUT
-        val lut = FloatArray(256)
-        val shadowLift = if (config.adaptiveHdr) ((38 - shadowP).coerceIn(0, 32) / 140f) else 0f
-        val hlCompress = if (config.adaptiveHdr) ((highlightP - 220).coerceIn(0, 35) / 180f) else 0f
+        val lut = IntArray(256)
         for (i in 0..255) {
-            var v = i / 255f
-            if (config.adaptiveHdr) {
-                // Filmic shadow lift
-                v += shadowLift * (1f - v) * (1f - v) * v * 2.2f
-                // Soft highlight roll-off
-                if (v > 0.72f) {
-                    val t = (v - 0.72f) / 0.28f
-                    v -= hlCompress * t * t * 0.14f
+            var v = if (config.dehaze) ((i - hazeVeil) / span * 255f) else i.toFloat()
+            var vn = (v / 255f).coerceIn(0f, 1f)
+            if (config.adaptiveHdr || config.nightMode) {
+                vn += shadowLift * (1f - vn) * (1f - vn) * vn * 2.4f
+                if (vn > 0.76f) {
+                    val t = (vn - 0.76f) / 0.24f
+                    vn -= t * t * if (config.nightMode) 0.14f else 0.09f
                 }
             }
-            if (config.mode == IspMode.FILM) {
-                // Gentle Kodak-style S-curve + lifted blacks
-                v = 0.03f + 0.94f * (v * v * (3f - 2f * v) * 0.35f + v * 0.65f)
-            } else if (config.mode == IspMode.NAT) {
-                v = v * 0.985f + 0.008f
+            lut[i] = (vn.coerceIn(0f, 1f) * 255f).toInt()
+        }
+
+        runStrips(h) { y0, y1 ->
+            for (i in y0 * w until y1 * w) {
+                val p = px[i]
+                val r = lut[(p shr 16) and 0xFF]
+                val g = lut[(p shr 8) and 0xFF]
+                val b = lut[p and 0xFF]
+                px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
-            lut[i] = (v.coerceIn(0f, 1f) * 255f)
         }
+    }
 
-        // Apply Tone Curve + Color Profile first
-        val satMul = when (config.mode) {
-            IspMode.BW -> 0f
-            IspMode.FILM -> profile.saturation * 0.90f
-            IspMode.NAT -> profile.saturation
-            IspMode.STD -> 1.0f
-        }
-        val warmR = if (config.mode == IspMode.FILM) 1.035f else 1.0f
-        val warmB = if (config.mode == IspMode.FILM) 0.965f else 1.0f
+    /** Multi-threaded shadow-aware split chroma/luma denoise. */
+    private fun applySplitDenoiseMt(px: IntArray, w: Int, h: Int, profile: LensProfile, nightMode: Boolean) {
+        val src = px.copyOf()
+        val nightBoost = if (nightMode) 1.35f else 1.0f
+        val cBase = (profile.chromaDenoise * nightBoost).coerceAtMost(1.0f)
+        val lBase = (profile.lumaDenoise * nightBoost).coerceAtMost(0.6f)
+        val edgeBase = if (nightMode) 26f else 19f
 
-        for (i in 0 until count) {
-            val p = px[i]
-            val r0 = lut[(p shr 16) and 0xFF]
-            val g0 = lut[(p shr 8) and 0xFF]
-            val b0 = lut[p and 0xFF]
-
-            val l = 0.299f * r0 + 0.587f * g0 + 0.114f * b0
-            val r = ((l + (r0 - l) * satMul) * warmR).toInt().coerceIn(0, 255)
-            val g = (l + (g0 - l) * satMul).toInt().coerceIn(0, 255)
-            val b = ((l + (b0 - l) * satMul) * warmB).toInt().coerceIn(0, 255)
-            px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-
-        // 2. Smart Edge-Aware Split Denoise (strong chroma smoothing, texture-preserving luma)
-        if (config.smartDenoise) {
-            val out = px.copyOf()
-            val cStr = profile.chromaDenoise
-            val lStr = profile.lumaDenoise
-            val edgeThresh = 18f
-
-            for (y in 1 until h - 1) {
+        runStrips(h) { y0, y1 ->
+            val ys = y0.coerceAtLeast(1)
+            val ye = y1.coerceAtMost(h - 1)
+            for (y in ys until ye) {
                 val row = y * w
                 for (x in 1 until w - 1) {
                     val idx = row + x
-                    val c = px[idx]
-                    val cr = (c shr 16) and 0xFF
-                    val cg = (c shr 8) and 0xFF
-                    val cb = c and 0xFF
+                    val c = src[idx]
+                    val cr = (c shr 16) and 0xFF; val cg = (c shr 8) and 0xFF; val cb = c and 0xFF
                     val cy = 0.299f * cr + 0.587f * cg + 0.114f * cb
-                    val ccb = cb - cy
-                    val ccr = cr - cy
 
-                    var sY = cy
-                    var sCb = ccb
-                    var sCr = ccr
-                    var wY = 1f
-                    var wC = 1f
+                    // Stronger denoise in dark shadows, preserve bright textures
+                    val shadowBoost = 1f + (1f - cy / 255f) * 0.9f
+                    val edge = edgeBase * shadowBoost
+                    val cStr = cBase * shadowBoost
+                    val lStr = lBase * shadowBoost
 
-                    // 4-neighbor fast cross bilateral kernel (stays snappy on SD888)
-                    val nIdx = intArrayOf(idx - 1, idx + 1, idx - w, idx + w)
-                    for (ni in nIdx) {
-                        val np = px[ni]
-                        val nr = (np shr 16) and 0xFF
-                        val ng = (np shr 8) and 0xFF
-                        val nb = np and 0xFF
+                    var sY = cy; var sCb = cb - cy; var sCr = cr - cy
+                    var wY = 1f; var wC = 1f
+
+                    for (k in 0..3) {
+                        val ni = when (k) { 0 -> idx - 1; 1 -> idx + 1; 2 -> idx - w; else -> idx + w }
+                        val np = src[ni]
+                        val nr = (np shr 16) and 0xFF; val ng = (np shr 8) and 0xFF; val nb = np and 0xFF
                         val ny = 0.299f * nr + 0.587f * ng + 0.114f * nb
                         val dY = abs(ny - cy)
-
-                        if (dY < edgeThresh) {
-                            val wy = (1f - dY / edgeThresh) * lStr
-                            sY += ny * wy
-                            wY += wy
+                        if (dY < edge) {
+                            val wy = (1f - dY / edge) * lStr
+                            sY += ny * wy; wY += wy
                         }
-                        if (dY < edgeThresh * 1.8f) {
-                            val wc = (1f - dY / (edgeThresh * 1.8f)) * cStr
-                            sCb += (nb - ny) * wc
-                            sCr += (nr - ny) * wc
-                            wC += wc
+                        if (dY < edge * 1.8f) {
+                            val wc = (1f - dY / (edge * 1.8f)) * cStr
+                            sCb += (nb - ny) * wc; sCr += (nr - ny) * wc; wC += wc
                         }
                     }
 
-                    val fy = sY / wY
-                    val fcb = sCb / wC
-                    val fcr = sCr / wC
+                    val fy = sY / wY; val fcb = sCb / wC; val fcr = sCr / wC
                     val fr = (fy + fcr).toInt().coerceIn(0, 255)
                     val fb = (fy + fcb).toInt().coerceIn(0, 255)
                     val fg = ((fy - 0.299f * fr - 0.114f * fb) / 0.587f).toInt().coerceIn(0, 255)
-                    out[idx] = (0xFF shl 24) or (fr shl 16) or (fg shl 8) or fb
+                    px[idx] = (0xFF shl 24) or (fr shl 16) or (fg shl 8) or fb
                 }
             }
-            System.arraycopy(out, 0, px, 0, count)
         }
+    }
 
-        // 3. Gentle micro-contrast sharpen (stronger on 3x / 10x / SR 2x)
-        val sharpAmt = if (config.superRes2x) profile.sharpenAmount + 0.22f else profile.sharpenAmount
-        if (sharpAmt > 0.05f && config.mode != IspMode.STD) {
-            val out = px.copyOf()
-            for (y in 1 until h - 1) {
+    /** Bold, unmistakable photographic styles with split-toning, vignette & organic film grain. */
+    private fun applyDistinctStyleMt(px: IntArray, w: Int, h: Int, mode: IspMode, profile: LensProfile) {
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxDist2 = cx * cx + cy * cy
+
+        runStrips(h) { y0, y1 ->
+            val rng = Random((y0 * 1337 + mode.ordinal * 91).toLong())
+            for (y in y0 until y1) {
+                val dy = y - cy
+                val dy2 = dy * dy
+                val row = y * w
+                for (x in 0 until w) {
+                    val i = row + x
+                    val p = px[i]
+                    var r = ((p shr 16) and 0xFF) / 255f
+                    var g = ((p shr 8) and 0xFF) / 255f
+                    var b = (p and 0xFF) / 255f
+                    val dx = x - cx
+                    val r2 = (dx * dx + dy2) / maxDist2
+
+                    when (mode) {
+                        IspMode.LEICA -> {
+                            // Deep punchy S-curve, warm highlights, cool deep shadows, classic lens vignette
+                            r = sCurve(r, 1.32f)
+                            g = sCurve(g, 1.30f)
+                            b = sCurve(b, 1.28f)
+                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                            r = lum + (r - lum) * 1.12f
+                            g = lum + (g - lum) * 1.06f
+                            b = lum + (b - lum) * 1.02f
+                            // Split-tone: cool shadows, warm highlights
+                            r += (lum - 0.3f) * 0.045f
+                            b += (0.4f - lum) * 0.05f
+                            val vig = 1f - r2 * 0.34f
+                            r *= vig; g *= vig; b *= vig
+                        }
+                        IspMode.KODAK -> {
+                            // Warm golden film, lifted matte blacks, creamy highlights, organic grain
+                            r = 0.055f + 0.90f * sCurve(r, 1.08f)
+                            g = 0.045f + 0.89f * sCurve(g, 1.06f)
+                            b = 0.050f + 0.84f * sCurve(b, 1.04f)
+                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                            r = (lum + (r - lum) * 1.16f) * 1.06f
+                            g = (lum + (g - lum) * 1.04f) * 1.01f
+                            b = (lum + (b - lum) * 0.88f) * 0.92f
+                            // Subtle film grain
+                            val grain = (rng.nextFloat() - 0.5f) * 0.036f
+                            r += grain; g += grain; b += grain
+                            val vig = 1f - r2 * 0.16f
+                            r *= vig; g *= vig; b *= vig
+                        }
+                        IspMode.FUJI -> {
+                            // Cool emerald/teal Classic Chrome look: crisp blues, calm reds, airy highlights
+                            r = sCurve(r, 1.15f)
+                            g = sCurve(g, 1.18f)
+                            b = sCurve(b, 1.20f)
+                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                            r = (lum + (r - lum) * 0.86f) * 0.96f
+                            g = (lum + (g - lum) * 1.08f) * 1.02f
+                            b = (lum + (b - lum) * 1.18f) * 1.07f
+                            // Slight cyan shadow cast
+                            g += (0.45f - lum) * 0.025f
+                            b += (0.50f - lum) * 0.045f
+                            val vig = 1f - r2 * 0.14f
+                            r *= vig; g *= vig; b *= vig
+                        }
+                        IspMode.BW -> {
+                            // Dramatic orange-filter monochrome + grain + vignette
+                            var yMono = 0.52f * r + 0.36f * g + 0.12f * b
+                            yMono = sCurve(yMono, 1.48f)
+                            val grain = (rng.nextFloat() - 0.5f) * 0.042f
+                            val vig = 1f - r2 * 0.30f
+                            val v = (yMono + grain) * vig
+                            r = v; g = v; b = v
+                        }
+                        IspMode.NAT -> {
+                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                            r = lum + (r - lum) * 0.94f
+                            g = lum + (g - lum) * 0.94f
+                            b = lum + (b - lum) * 0.94f
+                        }
+                    }
+
+                    val ir = (r.coerceIn(0f, 1f) * 255f).toInt()
+                    val ig = (g.coerceIn(0f, 1f) * 255f).toInt()
+                    val ib = (b.coerceIn(0f, 1f) * 255f).toInt()
+                    px[i] = (0xFF shl 24) or (ir shl 16) or (ig shl 8) or ib
+                }
+            }
+        }
+    }
+
+    private fun sCurve(x: Float, strength: Float): Float {
+        val c = (x - 0.5f) * strength
+        return (0.5f + c / (1f + abs(c) * 0.65f)).coerceIn(0f, 1f)
+    }
+
+    private fun applySharpenMt(px: IntArray, w: Int, h: Int, amt: Float) {
+        val src = px.copyOf()
+        runStrips(h) { y0, y1 ->
+            val ys = y0.coerceAtLeast(1)
+            val ye = y1.coerceAtMost(h - 1)
+            for (y in ys until ye) {
                 val row = y * w
                 for (x in 1 until w - 1) {
                     val i = row + x
-                    val c = px[i]
-                    val l = px[i - 1]; val r = px[i + 1]; val u = px[i - w]; val d = px[i + w]
-                    val cr = (c shr 16) and 0xFF
-                    val cg = (c shr 8) and 0xFF
-                    val cb = c and 0xFF
-
-                    val avgR = (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) * 0.25f
-                    val avgG = (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) * 0.25f
-                    val avgB = ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF)) * 0.25f
-
-                    val nr = (cr + (cr - avgR) * sharpAmt).toInt().coerceIn(0, 255)
-                    val ng = (cg + (cg - avgG) * sharpAmt).toInt().coerceIn(0, 255)
-                    val nb = (cb + (cb - avgB) * sharpAmt).toInt().coerceIn(0, 255)
-                    out[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    val c = src[i]; val l = src[i - 1]; val r = src[i + 1]; val u = src[i - w]; val d = src[i + w]
+                    val cr = (c shr 16) and 0xFF; val cg = (c shr 8) and 0xFF; val cb = c and 0xFF
+                    val ar = (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) * 0.25f
+                    val ag = (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) * 0.25f
+                    val ab = ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF)) * 0.25f
+                    val nr = (cr + (cr - ar) * amt).toInt().coerceIn(0, 255)
+                    val ng = (cg + (cg - ag) * amt).toInt().coerceIn(0, 255)
+                    val nb = (cb + (cb - ab) * amt).toInt().coerceIn(0, 255)
+                    px[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                 }
             }
-            System.arraycopy(out, 0, px, 0, count)
         }
-
-        bmp.setPixels(px, 0, w, 0, 0, w, h)
     }
 
-    /** Clean GALAXY | Ultra bottom watermark bar with real EXIF parameters. */
+    private fun runStrips(h: Int, block: (Int, Int) -> Unit) {
+        val threads = 4
+        val step = (h + threads - 1) / threads
+        val futures = mutableListOf<Future<*>>()
+        for (t in 0 until threads) {
+            val y0 = t * step
+            val y1 = minOf(h, y0 + step)
+            if (y0 >= y1) break
+            futures.add(workerPool.submit { block(y0, y1) })
+        }
+        for (f in futures) f.get()
+    }
+
+    /** Samsung-style Watermark: Galaxy S21 Ultra + Shot on AvX + EXIF. */
     private fun drawWatermark(src: Bitmap, profile: LensProfile, config: ProcessConfig): Bitmap {
-        val barH = (src.height * 0.068f).toInt().coerceAtLeast(120)
-        val out = Bitmap.createBitmap(src.width, src.height + barH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(src, 0f, 0f, null)
-        src.recycle()
-
-        val pad = src.width * 0.04f
-        val centerY = src.height + barH * 0.52f
-
-        val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF141414.toInt()
-            textSize = barH * 0.30f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            letterSpacing = 0.08f
-        }
-        val rightTopPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF141414.toInt()
-            textSize = barH * 0.22f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val rightSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF666666.toInt()
-            textSize = barH * 0.17f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            textAlign = Paint.Align.RIGHT
-        }
-
-        val brandText = "GALAXY | Ultra"
-        canvas.drawText(brandText, pad, centerY + barH * 0.10f, leftPaint)
-
         val shutterLabel = if (config.shutterNs > 0L) {
             val sec = config.shutterNs / 1_000_000_000.0
             if (sec >= 0.5) String.format("%.1fs", sec) else "1/${(1.0 / sec).roundToInt()}s"
         } else "AUTO"
         val isoLabel = if (config.isoUsed > 0) "ISO ${config.isoUsed}" else "ISO AUTO"
+        val exifLine = "${profile.focalEqLabel}  ${profile.apertureLabel}  $shutterLabel  $isoLabel"
+        val sig = config.watermarkSignature.ifBlank { "Shot on AvX" }
 
-        canvas.drawText(
-            "${profile.focalEqLabel}  ${profile.apertureLabel}  $shutterLabel  $isoLabel",
-            src.width - pad,
-            centerY - barH * 0.02f,
-            rightTopPaint
-        )
-        canvas.drawText(
-            "UltraCam S21 • ${config.mode.label}" + if (config.adaptiveHdr) " • HDR+" else "",
-            src.width - pad,
-            centerY + barH * 0.22f,
-            rightSubPaint
-        )
+        if (config.watermarkStyle == WatermarkStyle.MINIMAL) {
+            val out = src.copy(Bitmap.Config.ARGB_8888, true)
+            src.recycle()
+            val canvas = Canvas(out)
+            val pad = out.width * 0.036f
+            val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = out.width * 0.030f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setShadowLayer(8f, 0f, 2f, 0xAA000000.toInt())
+            }
+            val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xEEFFFFFF.toInt()
+                textSize = out.width * 0.020f
+                setShadowLayer(6f, 0f, 2f, 0xAA000000.toInt())
+            }
+            canvas.drawText("Galaxy S21 Ultra", pad, out.height - pad * 1.65f, p1)
+            canvas.drawText("$sig  ·  $exifLine", pad, out.height - pad * 0.85f, p2)
+            return out
+        }
+
+        val isDark = config.watermarkStyle == WatermarkStyle.DARK
+        val barH = (src.height * 0.072f).toInt().coerceAtLeast(130)
+        val out = Bitmap.createBitmap(src.width, src.height + barH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(if (isDark) 0xFF101014.toInt() else Color.WHITE)
+        canvas.drawBitmap(src, 0f, 0f, null)
+        src.recycle()
+
+        val pad = src.width * 0.042f
+        val mainColor = if (isDark) Color.WHITE else 0xFF141414.toInt()
+        val subColor = if (isDark) 0xFFB0A8B0.toInt() else 0xFF666666.toInt()
+        val cy = src.height + barH * 0.50f
+
+        val leftTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = mainColor
+            textSize = barH * 0.27f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val leftSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = subColor
+            textSize = barH * 0.16f
+        }
+        val rightTop = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = mainColor
+            textSize = barH * 0.20f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        val rightSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFE6328D.toInt()
+            textSize = barH * 0.15f
+            textAlign = Paint.Align.RIGHT
+        }
+
+        canvas.drawText("Galaxy S21 Ultra", pad, cy - barH * 0.02f, leftTitle)
+        canvas.drawText(sig, pad, cy + barH * 0.22f, leftSub)
+        canvas.drawText(exifLine, src.width - pad, cy - barH * 0.02f, rightTop)
+        canvas.drawText("${config.mode.label}" + if (config.nightMode) " · NIGHT" else if (config.adaptiveHdr) " · HDR+" else "", src.width - pad, cy + barH * 0.22f, rightSub)
         return out
     }
 }
