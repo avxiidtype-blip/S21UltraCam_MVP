@@ -1,10 +1,18 @@
 <resources>
+    <color name="harmonia_bg">#FFF5DCE6</color>
+    <color name="harmonia_card">#CCFFFFFF</color>
+    <color name="harmonia_card_solid">#FFFBF1F6</color>
+    <color name="harmonia_magenta">#FFE6328D</color>
+    <color name="harmonia_magenta_soft">#33E6328D</color>
+    <color name="harmonia_text">#FF1B161A</color>
+    <color name="harmonia_sub">#FF6B5D65</color>
+    <color name="harmonia_pill_dark">#CC141114</color>
+    <color name="bg_dark">#FF0D0D10</color>
+    <color name="card_dark">#FF1C1C22</color>
     <color name="bg_black">#FF000000</color>
-    <color name="surface_dark">#CC1A1A1D</color>
-    <color name="surface_pill">#B31C1C20</color>
-    <color name="accent_gold">#FFF5C542</color>
-    <color name="text_primary">#FFFFFFFF</color>
-    <color name="text_secondary">#B3FFFFFF</color>
-    <color name="text_disabled">#55FFFFFF</color>
-    <color name="stroke_subtle">#33FFFFFF</color>
+    <color name="accent_gold">#FFE6328D</color>
+    <color name="text_primary">#FF1B161A</color>
+    <color name="text_secondary">#FF6B5D65</color>
+    <color name="text_disabled">#666B5D65</color>
+    <color name="stroke_subtle">#221B161A</color>
 </resources>
