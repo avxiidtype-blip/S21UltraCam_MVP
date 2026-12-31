@@ -20,6 +20,6 @@ object NativeRawEngine {
     external fun rawGetOutWidth(): Int
     external fun rawGetOutHeight(): Int
     external fun rawRenderSrgb(outPixels: IntArray)
-    external fun rawWriteLinearDng(filePath: String, exifOrientation: Int): Boolean
+    external fun rawWriteLinearDng(filePath: String, exifOrientation: Int, cmNum: IntArray, cmDen: IntArray): Boolean
     external fun rawClear()
 }

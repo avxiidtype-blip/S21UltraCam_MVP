@@ -397,7 +397,7 @@ class Camera2Controller(
                         val bl = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
                         val blArr = FloatArray(4) { i -> bl?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
                         val wl = (chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
-                        val sr = (prefs.rawSuperResScale / 10f).coerceIn(1.0f, 1.5f)
+                        val sr = (prefs.rawSuperResScale / 10f).coerceIn(1.0f, 2.0f)
                         NativeRawEngine.rawInit(
                             rawSize.width, rawSize.height, sr, cfa,
                             blArr[0], blArr[1], blArr[2], blArr[3], wl,
@@ -586,7 +586,20 @@ class Camera2Controller(
                 if (prefs.saveLinearDng) {
                     onProgress(70, "Запись Linear DNG")
                     val tmpFile = java.io.File(context.cacheDir, "indigo_tmp.dng")
-                    if (NativeRawEngine.rawWriteLinearDng(tmpFile.absolutePath, exifOri) && tmpFile.exists()) {
+                    val cmNum = IntArray(9) { i -> if (i == 0 || i == 4 || i == 8) 1000 else 0 }
+                    val cmDen = IntArray(9) { 1000 }
+                    val ctm = currentChars?.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+                    if (ctm != null) {
+                        for (r in 0..2) {
+                            for (c in 0..2) {
+                                val rat = ctm.getElement(c, r)
+                                val idx = r * 3 + c
+                                cmNum[idx] = rat.numerator
+                                cmDen[idx] = if (rat.denominator == 0) 1 else rat.denominator
+                            }
+                        }
+                    }
+                    if (NativeRawEngine.rawWriteLinearDng(tmpFile.absolutePath, exifOri, cmNum, cmDen) && tmpFile.exists()) {
                         val sizeMb = tmpFile.length() / (1024f * 1024f)
                         dngMbText = String.format(" • DNG %.0fMB", sizeMb)
                         val dngName = "INDIGO_${timestamp()}_ID${lens.id}_${ow}x${oh}.dng"

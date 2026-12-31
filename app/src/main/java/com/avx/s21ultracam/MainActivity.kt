@@ -547,8 +547,10 @@ class MainActivity : AppCompatActivity() {
                     card.addView(TextView(this).apply { text = "Кадры в RAW-стеке:"; textSize = 12f; setTextColor(th.sub); setPadding(0, dp(6), 0, 0) })
                     addChips(card, listOf("8 RAW", "16 RAW", "24 RAW", "32 RAW"), curIdx) { idx -> prefs.indigoFrameCount = fChoices[idx]; buildOptionsScreen() }
                     card.addView(TextView(this).apply { text = "Super-Res зум (Drizzle):"; textSize = 12f; setTextColor(th.sub); setPadding(0, dp(8), 0, 0) })
-                    addChips(card, listOf("1.0× (12МП)", "1.5× (~27МП)"), if (prefs.rawSuperResScale >= 15) 1 else 0) { idx ->
-                        prefs.rawSuperResScale = if (idx == 1) 15 else 10; buildOptionsScreen()
+                    val srSel = when { prefs.rawSuperResScale >= 20 -> 2; prefs.rawSuperResScale >= 15 -> 1; else -> 0 }
+                    addChips(card, listOf("1.0× (12МП)", "1.5× (27МП)", "2.0× (48МП)"), srSel) { idx ->
+                        prefs.rawSuperResScale = when (idx) { 2 -> 20; 1 -> 15; else -> 10 }
+                        buildOptionsScreen()
                     }
                     addToggle(card, "Сохранять Linear DNG (16-bit)", "Чистый 16-бит RGB DNG в DCIM/S21UltraCam/RAW", prefs.saveLinearDng) { prefs.saveLinearDng = it }
                 }
