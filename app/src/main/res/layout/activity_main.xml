@@ -6,17 +6,141 @@
     android:layout_height="match_parent"
     android:background="@color/bg_black">
 
+    <!-- Top Feature Bar -->
+    <HorizontalScrollView
+        android:id="@+id/topScroll"
+        android:layout_width="0dp"
+        android:layout_height="46dp"
+        android:layout_marginTop="24dp"
+        android:scrollbars="none"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <TextView
+                android:id="@+id/btnHdr"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="HDR+"
+                android:textColor="@color/accent_gold"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnSr"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="SR 2x"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnNr"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="NR"
+                android:textColor="@color/accent_gold"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnIsp"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="NAT"
+                android:textColor="@color/accent_gold"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnWm"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="WM"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnRaw"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="RAW"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnPro"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="PRO"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/btnIds"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="IDs"
+                android:textColor="@color/text_primary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Preview Container -->
     <FrameLayout
         android:id="@+id/previewContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:background="@color/bg_black"
         app:layout_constraintDimensionRatio="3:4"
-        app:layout_constraintTop_toBottomOf="@id/topBar"
+        app:layout_constraintTop_toBottomOf="@id/topScroll"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintVertical_bias="0.35">
+        app:layout_constraintVertical_bias="0.25">
 
         <TextureView
             android:id="@+id/textureView"
@@ -35,98 +159,159 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="top|start"
-            android:layout_margin="12dp"
+            android:layout_margin="10dp"
             android:background="@drawable/bg_pill"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="5dp"
-            android:text="ID -- • --mm"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="1x • ID 0"
             android:textColor="@color/text_primary"
-            android:textSize="11sp"
+            android:textSize="10sp"
             android:fontFamily="sans-serif-medium" />
+
+        <TextView
+            android:id="@+id/tvGyroBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="10dp"
+            android:background="@drawable/bg_pill"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="STABLE"
+            android:textColor="#FF67E89A"
+            android:textSize="10sp"
+            android:fontFamily="sans-serif-medium" />
+
+        <com.avx.s21ultracam.HistogramView
+            android:id="@+id/histogramView"
+            android:layout_width="96dp"
+            android:layout_height="44dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="10dp"
+            android:visibility="visible" />
     </FrameLayout>
 
-    <LinearLayout
-        android:id="@+id/topBar"
-        android:layout_width="0dp"
-        android:layout_height="56dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:layout_marginTop="24dp"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
-
-        <TextView
-            android:id="@+id/btnRaw"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="14dp"
-            android:text="@string/raw_label"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:fontFamily="sans-serif-medium" />
-
-        <TextView
-            android:id="@+id/btnIsp"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginStart="10dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="14dp"
-            android:text="@string/isp_nat"
-            android:textColor="@color/accent_gold"
-            android:textSize="12sp"
-            android:fontFamily="sans-serif-medium" />
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/btnIds"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="14dp"
-            android:text="@string/ids_label"
-            android:textColor="@color/text_primary"
-            android:textSize="12sp"
-            android:fontFamily="sans-serif-medium" />
-    </LinearLayout>
-
+    <!-- Bottom Controls -->
     <LinearLayout
         android:id="@+id/bottomPanel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:gravity="center_horizontal"
-        android:paddingTop="8dp"
-        android:paddingBottom="34dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="28dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
+        <!-- Expandable Pro Controls Panel -->
+        <LinearLayout
+            android:id="@+id/proPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="24dp"
+            android:paddingVertical="4dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/tvIso"
+                    android:layout_width="68dp"
+                    android:layout_height="wrap_content"
+                    android:text="ISO AUTO"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10sp" />
+                <SeekBar
+                    android:id="@+id/seekIso"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:progressTint="@color/accent_gold"
+                    android:thumbTint="@color/accent_gold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/tvShutter"
+                    android:layout_width="68dp"
+                    android:layout_height="wrap_content"
+                    android:text="S AUTO"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10sp" />
+                <SeekBar
+                    android:id="@+id/seekShutter"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:progressTint="@color/accent_gold"
+                    android:thumbTint="@color/accent_gold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/tvFocus"
+                    android:layout_width="68dp"
+                    android:layout_height="wrap_content"
+                    android:text="AF AUTO"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10sp" />
+                <SeekBar
+                    android:id="@+id/seekFocus"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:progressTint="@color/accent_gold"
+                    android:thumbTint="@color/accent_gold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Digital Zoom + EV compact bar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="32dp"
-            android:layout_marginBottom="10dp">
+            android:paddingHorizontal="24dp"
+            android:layout_marginBottom="4dp">
+
+            <TextView
+                android:id="@+id/tvZoom"
+                android:layout_width="48dp"
+                android:layout_height="wrap_content"
+                android:text="1.0×"
+                android:textColor="@color/accent_gold"
+                android:textSize="10sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <SeekBar
+                android:id="@+id/seekZoom"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:progressTint="@color/accent_gold"
+                android:thumbTint="@color/accent_gold" />
 
             <TextView
                 android:id="@+id/tvEv"
-                android:layout_width="48dp"
+                android:layout_width="44dp"
                 android:layout_height="wrap_content"
+                android:gravity="end"
                 android:text="EV 0"
                 android:textColor="@color/text_secondary"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:fontFamily="sans-serif-medium" />
 
             <SeekBar
@@ -134,14 +319,15 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:progressTint="@color/accent_gold"
-                android:thumbTint="@color/accent_gold" />
+                android:progressTint="@color/text_primary"
+                android:thumbTint="@color/text_primary" />
         </LinearLayout>
 
+        <!-- Lens Switcher Pill -->
         <LinearLayout
             android:layout_width="wrap_content"
-            android:layout_height="46dp"
-            android:layout_marginBottom="22dp"
+            android:layout_height="44dp"
+            android:layout_marginBottom="16dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
             android:orientation="horizontal"
@@ -149,8 +335,8 @@
 
             <TextView
                 android:id="@+id/btnLensUw"
-                android:layout_width="46dp"
-                android:layout_height="38dp"
+                android:layout_width="48dp"
+                android:layout_height="36dp"
                 android:gravity="center"
                 android:text="@string/lens_uw"
                 android:textColor="@color/text_secondary"
@@ -159,8 +345,8 @@
 
             <TextView
                 android:id="@+id/btnLensMain"
-                android:layout_width="46dp"
-                android:layout_height="38dp"
+                android:layout_width="48dp"
+                android:layout_height="36dp"
                 android:gravity="center"
                 android:text="@string/lens_main"
                 android:textColor="@color/text_secondary"
@@ -169,8 +355,8 @@
 
             <TextView
                 android:id="@+id/btnLens3x"
-                android:layout_width="46dp"
-                android:layout_height="38dp"
+                android:layout_width="48dp"
+                android:layout_height="36dp"
                 android:gravity="center"
                 android:text="@string/lens_3x"
                 android:textColor="@color/text_secondary"
@@ -179,8 +365,8 @@
 
             <TextView
                 android:id="@+id/btnLens10x"
-                android:layout_width="46dp"
-                android:layout_height="38dp"
+                android:layout_width="48dp"
+                android:layout_height="36dp"
                 android:gravity="center"
                 android:text="@string/lens_10x"
                 android:textColor="@color/text_secondary"
@@ -188,9 +374,10 @@
                 android:fontFamily="sans-serif-medium" />
         </LinearLayout>
 
+        <!-- Shutter Row -->
         <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
-            android:layout_height="84dp"
+            android:layout_height="82dp"
             android:paddingHorizontal="36dp">
 
             <ImageView
