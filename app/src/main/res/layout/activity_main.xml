@@ -2,145 +2,62 @@
 <androidx.constraintlayout.widget.ConstraintLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg_black">
+    android:background="@color/harmonia_bg"
+    android:paddingHorizontal="14dp">
 
-    <!-- Top Feature Bar -->
-    <HorizontalScrollView
-        android:id="@+id/topScroll"
+    <!-- Top Harmonia-style pill: Device × Lens | Format -->
+    <LinearLayout
+        android:id="@+id/topInfoPill"
         android:layout_width="0dp"
-        android:layout_height="46dp"
-        android:layout_marginTop="24dp"
-        android:scrollbars="none"
+        android:layout_height="40dp"
+        android:layout_marginTop="34dp"
+        android:background="@drawable/bg_harmonia_pill"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <LinearLayout
+        <TextView
+            android:id="@+id/tvTopLeft"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="S21 Ultra × 24mm"
+            android:textColor="@color/harmonia_text"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:ellipsize="end"
+            android:maxLines="1" />
+
+        <TextView
+            android:id="@+id/tvTopRight"
             android:layout_width="wrap_content"
-            android:layout_height="match_parent"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp">
+            android:layout_height="wrap_content"
+            android:text="HDR+ · f/1.8 · RAW"
+            android:textColor="@color/harmonia_magenta"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
-            <TextView
-                android:id="@+id/btnHdr"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="HDR+"
-                android:textColor="@color/accent_gold"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnSr"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="SR 2x"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnNr"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="NR"
-                android:textColor="@color/accent_gold"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnIsp"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="NAT"
-                android:textColor="@color/accent_gold"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnWm"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="WM"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnRaw"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="RAW"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnPro"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="PRO"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btnIds"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="IDs"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-    </HorizontalScrollView>
-
-    <!-- Preview Container -->
+    <!-- Rounded Viewfinder Card (like album art in Harmonia) -->
     <FrameLayout
         android:id="@+id/previewContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:background="@color/bg_black"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_viewfinder_clip"
+        android:clipToOutline="true"
         app:layout_constraintDimensionRatio="3:4"
-        app:layout_constraintTop_toBottomOf="@id/topScroll"
+        app:layout_constraintTop_toBottomOf="@id/topInfoPill"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintVertical_bias="0.25">
+        app:layout_constraintBottom_toTopOf="@id/metaRow"
+        app:layout_constraintVertical_bias="0.0">
 
         <TextureView
             android:id="@+id/textureView"
@@ -154,265 +71,367 @@
             android:background="@drawable/focus_ring"
             android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/tvLensBadge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top|start"
-            android:layout_margin="10dp"
-            android:background="@drawable/bg_pill"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="4dp"
-            android:text="1x • ID 0"
-            android:textColor="@color/text_primary"
-            android:textSize="10sp"
-            android:fontFamily="sans-serif-medium" />
-
-        <TextView
-            android:id="@+id/tvGyroBadge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
-            android:layout_margin="10dp"
-            android:background="@drawable/bg_pill"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="4dp"
-            android:text="STABLE"
-            android:textColor="#FF67E89A"
-            android:textSize="10sp"
-            android:fontFamily="sans-serif-medium" />
-
-        <com.avx.s21ultracam.HistogramView
-            android:id="@+id/histogramView"
-            android:layout_width="96dp"
-            android:layout_height="44dp"
-            android:layout_gravity="bottom|end"
-            android:layout_margin="10dp"
-            android:visibility="visible" />
-    </FrameLayout>
-
-    <!-- Bottom Controls -->
-    <LinearLayout
-        android:id="@+id/bottomPanel"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:gravity="center_horizontal"
-        android:paddingTop="6dp"
-        android:paddingBottom="28dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent">
-
-        <!-- Expandable Pro Controls Panel -->
-        <LinearLayout
-            android:id="@+id/proPanel"
+        <!-- Pixel-style full circular HDR+ processing animation -->
+        <com.avx.s21ultracam.HdrProgressView
+            android:id="@+id/hdrOverlay"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="24dp"
-            android:paddingVertical="4dp"
-            android:visibility="gone">
+            android:layout_height="match_parent"
+            android:visibility="gone" />
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <TextView
-                    android:id="@+id/tvIso"
-                    android:layout_width="68dp"
-                    android:layout_height="wrap_content"
-                    android:text="ISO AUTO"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10sp" />
-                <SeekBar
-                    android:id="@+id/seekIso"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:progressTint="@color/accent_gold"
-                    android:thumbTint="@color/accent_gold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <TextView
-                    android:id="@+id/tvShutter"
-                    android:layout_width="68dp"
-                    android:layout_height="wrap_content"
-                    android:text="S AUTO"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10sp" />
-                <SeekBar
-                    android:id="@+id/seekShutter"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:progressTint="@color/accent_gold"
-                    android:thumbTint="@color/accent_gold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <TextView
-                    android:id="@+id/tvFocus"
-                    android:layout_width="68dp"
-                    android:layout_height="wrap_content"
-                    android:text="AF AUTO"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10sp" />
-                <SeekBar
-                    android:id="@+id/seekFocus"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:progressTint="@color/accent_gold"
-                    android:thumbTint="@color/accent_gold" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Digital Zoom + EV compact bar -->
+        <!-- Floating dark lens switcher pill inside viewfinder bottom (like Спектр / Волна / Аура / Выкл) -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="24dp"
-            android:layout_marginBottom="4dp">
-
-            <TextView
-                android:id="@+id/tvZoom"
-                android:layout_width="48dp"
-                android:layout_height="wrap_content"
-                android:text="1.0×"
-                android:textColor="@color/accent_gold"
-                android:textSize="10sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <SeekBar
-                android:id="@+id/seekZoom"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:progressTint="@color/accent_gold"
-                android:thumbTint="@color/accent_gold" />
-
-            <TextView
-                android:id="@+id/tvEv"
-                android:layout_width="44dp"
-                android:layout_height="wrap_content"
-                android:gravity="end"
-                android:text="EV 0"
-                android:textColor="@color/text_secondary"
-                android:textSize="10sp"
-                android:fontFamily="sans-serif-medium" />
-
-            <SeekBar
-                android:id="@+id/seekEv"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:progressTint="@color/text_primary"
-                android:thumbTint="@color/text_primary" />
-        </LinearLayout>
-
-        <!-- Lens Switcher Pill -->
-        <LinearLayout
+            android:id="@+id/lensBar"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:layout_marginBottom="16dp"
-            android:background="@drawable/bg_pill"
+            android:layout_height="40dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_float_lens_bar"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingHorizontal="6dp">
 
             <TextView
                 android:id="@+id/btnLensUw"
-                android:layout_width="48dp"
-                android:layout_height="36dp"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
                 android:gravity="center"
-                android:text="@string/lens_uw"
-                android:textColor="@color/text_secondary"
+                android:text="0.6×"
+                android:textColor="#FFFFFFFF"
                 android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnLensMain"
-                android:layout_width="48dp"
-                android:layout_height="36dp"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
                 android:gravity="center"
-                android:text="@string/lens_main"
-                android:textColor="@color/text_secondary"
+                android:text="1×"
+                android:textColor="#FFFFFFFF"
                 android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnLens3x"
-                android:layout_width="48dp"
-                android:layout_height="36dp"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
                 android:gravity="center"
-                android:text="@string/lens_3x"
-                android:textColor="@color/text_secondary"
+                android:text="3×"
+                android:textColor="#FFFFFFFF"
                 android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnLens10x"
-                android:layout_width="48dp"
-                android:layout_height="36dp"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
                 android:gravity="center"
-                android:text="@string/lens_10x"
-                android:textColor="@color/text_secondary"
+                android:text="10×"
+                android:textColor="#FFFFFFFF"
                 android:textSize="12sp"
-                android:fontFamily="sans-serif-medium" />
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Title + Status + Thumb (like Track Title + Heart button in Harmonia) -->
+    <LinearLayout
+        android:id="@+id/metaRow"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp"
+        app:layout_constraintTop_toBottomOf="@id/previewContainer"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvModeTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Фото · Leica"
+                android:textColor="@color/harmonia_text"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvHint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Готово · Антидымка ВКЛ"
+                android:textColor="@color/harmonia_sub"
+                android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Shutter Row -->
-        <androidx.constraintlayout.widget.ConstraintLayout
-            android:layout_width="match_parent"
-            android:layout_height="82dp"
-            android:paddingHorizontal="36dp">
+        <ImageView
+            android:id="@+id/ivThumb"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_round_soft"
+            android:scaleType="centerCrop"
+            android:clipToOutline="true"
+            android:contentDescription="Gallery" />
+    </LinearLayout>
 
-            <ImageView
-                android:id="@+id/ivThumb"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:background="@drawable/bg_thumb"
-                android:scaleType="centerCrop"
-                android:contentDescription="Gallery"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
-                app:layout_constraintBottom_toBottomOf="parent" />
+    <!-- Histogram / Waveform + Zoom slider -->
+    <LinearLayout
+        android:id="@+id/waveRow"
+        android:layout_width="0dp"
+        android:layout_height="38dp"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        app:layout_constraintTop_toBottomOf="@id/metaRow"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <com.avx.s21ultracam.HistogramView
+            android:id="@+id/histogramView"
+            android:layout_width="112dp"
+            android:layout_height="34dp" />
+
+        <SeekBar
+            android:id="@+id/seekZoom"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:progressTint="@color/harmonia_magenta"
+            android:thumbTint="@color/harmonia_magenta" />
+
+        <TextView
+            android:id="@+id/tvZoom"
+            android:layout_width="38dp"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:text="1.0×"
+            android:textColor="@color/harmonia_magenta"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Harmonia Control Row: [HDR+]  ( [Style] [SHUTTER] [Night] )  [Dehaze] -->
+    <LinearLayout
+        android:id="@+id/shutterRow"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        app:layout_constraintTop_toBottomOf="@id/waveRow"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <TextView
+            android:id="@+id/btnHdr"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_round_soft"
+            android:gravity="center"
+            android:text="HDR"
+            android:textColor="@color/harmonia_magenta"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/centerShutterPill"
+            android:layout_width="wrap_content"
+            android:layout_height="76dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@drawable/bg_harmonia_pill"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp">
+
+            <TextView
+                android:id="@+id/btnStylePrev"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:gravity="center"
+                android:text="◀"
+                android:textColor="@color/harmonia_text"
+                android:textSize="15sp" />
 
             <View
                 android:id="@+id/btnShutter"
-                android:layout_width="76dp"
-                android:layout_height="76dp"
-                android:background="@drawable/bg_shutter"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
-                app:layout_constraintBottom_toBottomOf="parent" />
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_marginHorizontal="8dp"
+                android:background="@drawable/bg_shutter_magenta" />
 
             <TextView
-                android:id="@+id/tvStatus"
+                android:id="@+id/btnStyleNext"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:gravity="center"
+                android:text="▶"
+                android:textColor="@color/harmonia_text"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnDehaze"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_round_soft"
+            android:gravity="center"
+            android:text="DHZ"
+            android:textColor="@color/harmonia_magenta"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- 3 Harmonia Info Cards (ENGINE / EQ / DEVICE style) -->
+    <LinearLayout
+        android:id="@+id/cardsRow"
+        android:layout_width="0dp"
+        android:layout_height="56dp"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal"
+        app:layout_constraintTop_toBottomOf="@id/shutterRow"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:id="@+id/cardOptics"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_harmonia_card"
+            android:gravity="center"
+            android:orientation="vertical">
+            <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="READY"
-                android:textColor="@color/text_secondary"
-                android:textSize="10sp"
-                android:fontFamily="sans-serif-medium"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
-                app:layout_constraintBottom_toBottomOf="parent" />
-        </androidx.constraintlayout.widget.ConstraintLayout>
+                android:text="ОПТИКА"
+                android:textColor="@color/harmonia_sub"
+                android:textSize="9sp" />
+            <TextView
+                android:id="@+id/tvCardOptics"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1× · 24mm"
+                android:textColor="@color/harmonia_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardProfile"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="3dp"
+            android:background="@drawable/bg_harmonia_card"
+            android:gravity="center"
+            android:orientation="vertical">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="СТИЛЬ"
+                android:textColor="@color/harmonia_sub"
+                android:textSize="9sp" />
+            <TextView
+                android:id="@+id/tvCardProfile"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Leica"
+                android:textColor="@color/harmonia_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/cardStab"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_harmonia_card"
+            android:gravity="center"
+            android:orientation="vertical">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="СТАБИЛ."
+                android:textColor="@color/harmonia_sub"
+                android:textSize="9sp" />
+            <TextView
+                android:id="@+id/tvCardStab"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="STABLE"
+                android:textColor="#FF1FA855"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Bottom Navigation Pill (Фото / Ночь / Опции / IDs) -->
+    <LinearLayout
+        android:id="@+id/bottomNav"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:layout_marginBottom="20dp"
+        android:background="@drawable/bg_harmonia_pill"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <TextView
+            android:id="@+id/navPhoto"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_nav_active"
+            android:gravity="center"
+            android:text="Фото"
+            android:textColor="@color/harmonia_magenta"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navNight"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Ночь"
+            android:textColor="@color/harmonia_sub"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navOptions"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Опции"
+            android:textColor="@color/harmonia_sub"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navIds"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="IDs"
+            android:textColor="@color/harmonia_sub"
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
