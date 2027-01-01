@@ -715,7 +715,7 @@ class MainActivity : AppCompatActivity() {
                     })
                     val urlEt = EditText(this).apply {
                         hint = "Прямая ссылка https://.../model.onnx"
-                        textSize = 11f; setTextColor(th.text); singleLine = true
+                        textSize = 11f; setTextColor(th.text); isSingleLine = true
                     }
                     val dlStatus = TextView(this).apply { textSize = 11f; setTextColor(ac); setPadding(0, dp(4), 0, 0) }
                     btnRow.addView(TextView(this).apply {
