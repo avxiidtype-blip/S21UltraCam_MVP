@@ -3,6 +3,7 @@ package com.avx.s21ultracam
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,21 +12,20 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.FloatBuffer
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
 
-/**
- * Local offline AI reconstruction / Super-Resolution engine powered by ONNX Runtime Mobile.
- * Supports any user-loaded NCHW FP32 .onnx SR or Denoise model (Real-ESRGAN lite, SPAN, SwinIR-lite, NAFNet).
- * Processes images in overlapping 256x256 tiles so Snapdragon 888 never OOMs and tile seams stay invisible.
- */
+data class AiResult(val uri: Uri?, val error: String? = null)
+
 object UltraAIEngine {
 
     private const val MODEL_PREF = "avx_ai_model_path"
-    private const val TILE = 256
+    private const val DEFAULT_TILE = 256
     private const val PAD = 16
 
     fun getSavedModelFile(context: Context): File? {
@@ -37,23 +37,17 @@ object UltraAIEngine {
 
     fun getModelName(context: Context): String? = getSavedModelFile(context)?.name
 
-    fun importModelFromUri(context: Context, uri: Uri, displayName: String): Boolean {
-        return try {
-            val dir = File(context.filesDir, "models").apply { mkdirs() }
-            val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
-            val dst = File(dir, safeName)
-            context.contentResolver.openInputStream(uri)?.use { inp ->
-                dst.outputStream().use { out -> inp.copyTo(out) }
-            } ?: return false
-            context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
-                .edit().putString(MODEL_PREF, dst.absolutePath).apply()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
+    fun importModelFromUri(context: Context, uri: Uri, displayName: String): Boolean = try {
+        val dir = File(context.filesDir, "models").apply { mkdirs() }
+        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
+        val dst = File(dir, safeName)
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+            dst.outputStream().use { out -> inp.copyTo(out) }
+        } ?: return false
+        selectModelFile(context, dst)
+        true
+    } catch (_: Exception) { false }
 
     fun listBundledAssets(context: Context): List<String> = try {
         context.assets.list("models")?.filter { it.endsWith(".onnx", ignoreCase = true) } ?: emptyList()
@@ -65,8 +59,7 @@ object UltraAIEngine {
         context.assets.open("models/$assetName").use { inp ->
             dst.outputStream().use { out -> inp.copyTo(out) }
         }
-        context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
-            .edit().putString(MODEL_PREF, dst.absolutePath).apply()
+        selectModelFile(context, dst)
         true
     } catch (_: Exception) { false }
 
@@ -80,178 +73,150 @@ object UltraAIEngine {
             .edit().putString(MODEL_PREF, file.absolutePath).apply()
     }
 
-    fun downloadModelFromUrl(
-        context: Context,
-        urlStr: String,
-        onProgress: (Int) -> Unit
-    ): Boolean {
-        return try {
-            val cleanUrl = urlStr.trim()
-            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
-            val conn = java.net.URL(cleanUrl).openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 12000
-            conn.readTimeout = 30000
-            conn.instanceFollowRedirects = true
-            conn.connect()
-            if (conn.responseCode !in 200..299) return false
-
-            val rawName = cleanUrl.substringBefore('?').substringAfterLast('/')
-                .ifBlank { "downloaded_model.onnx" }
-            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
-            val dir = File(context.filesDir, "models").apply { mkdirs() }
-            val dst = File(dir, safeName)
-            val total = conn.contentLengthLong
-            conn.inputStream.use { inp ->
-                dst.outputStream().use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    var readTotal = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        readTotal += n
-                        if (total > 0) onProgress(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
-                    }
+    fun downloadModelFromUrl(context: Context, urlStr: String, onProgress: (Int) -> Unit): Boolean = try {
+        val cleanUrl = urlStr.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
+        val conn = URL(cleanUrl).openConnection() as HttpURLConnection
+        conn.connectTimeout = 12000; conn.readTimeout = 30000; conn.instanceFollowRedirects = true; conn.connect()
+        if (conn.responseCode !in 200..299) return false
+        val rawName = cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank { "downloaded_model.onnx" }
+        val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
+        val dir = File(context.filesDir, "models").apply { mkdirs() }
+        val dst = File(dir, safeName)
+        val total = conn.contentLengthLong
+        conn.inputStream.use { inp ->
+            dst.outputStream().use { out ->
+                val buf = ByteArray(16 * 1024); var readTotal = 0L
+                while (true) {
+                    val n = inp.read(buf); if (n <= 0) break
+                    out.write(buf, 0, n); readTotal += n
+                    if (total > 0) onProgress(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
                 }
             }
-            conn.disconnect()
-            if (dst.length() < 1024) { dst.delete(); return false }
-            selectModelFile(context, dst)
-            true
-        } catch (_: Exception) {
-            false
         }
-    }
+        conn.disconnect()
+        if (dst.length() < 1024) { dst.delete(); return false }
+        selectModelFile(context, dst)
+        true
+    } catch (_: Exception) { false }
 
     fun clearModel(context: Context) {
         getSavedModelFile(context)?.delete()
-        context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
-            .edit().remove(MODEL_PREF).apply()
+        context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE).edit().remove(MODEL_PREF).apply()
     }
 
-    /**
-     * Runs tiled ONNX inference on [sourceUri], preserves the original image, and saves a new _AI.jpg copy.
-     */
-    fun enhanceUri(
-        context: Context,
-        sourceUri: Uri,
-        onProgress: (Int, String) -> Unit
-    ): Uri? {
-        val modelFile = getSavedModelFile(context) ?: return null
-        var env: OrtEnvironment? = null
+    /** Runs tiled ONNX inference, auto-adapts to fixed shape & NCHW/NHWC, and returns exact error text if anything fails. */
+    fun enhanceUri(context: Context, sourceUri: Uri, onProgress: (Int, String) -> Unit): AiResult {
+        val modelFile = getSavedModelFile(context) ?: return AiResult(null, "Модель не выбрана")
         var session: OrtSession? = null
         return try {
             onProgress(10, "Загрузка AI-модели...")
-            env = OrtEnvironment.getEnvironment()
+            val env = OrtEnvironment.getEnvironment()
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(4)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             }
             session = env.createSession(modelFile.absolutePath, opts)
             val inputName = session.inputNames.first()
+            val inInfo = session.inputInfo[inputName]?.info as? TensorInfo
+                ?: return AiResult(null, "Неизвестный формат входа ONNX")
 
-            onProgress(18, "Чтение кадра...")
-            val rawBmp = context.contentResolver.openInputStream(sourceUri)?.use {
-                BitmapFactory.decodeStream(it)
-            } ?: return null
+            val shape = inInfo.shape
+            if (shape.size != 4) return AiResult(null, "Ожидается 4D тензор, получено ${shape.size}D")
 
-            // Cap input safely so 2x/4x output stays comfortably inside memory
-            val maxIn = 1200
-            val scaleIn = if (maxOf(rawBmp.width, rawBmp.height) > maxIn) {
-                maxIn.toFloat() / maxOf(rawBmp.width, rawBmp.height).toFloat()
-            } else 1f
+            val isNchw = (shape[1] == 3L) || (shape[3] != 3L)
+            val modelH = (if (isNchw) shape[2] else shape[1]).toInt()
+            val modelW = (if (isNchw) shape[3] else shape[2]).toInt()
+            val tileH = if (modelH > 0) modelH else DEFAULT_TILE
+            val tileW = if (modelW > 0) modelW else DEFAULT_TILE
+            val pad = minOf(PAD, minOf(tileW, tileH) / 8)
+
+            val rawBmp = context.contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it) }
+                ?: return AiResult(null, "Не удалось прочитать фото")
+
+            val maxIn = 1024
+            val scaleIn = if (maxOf(rawBmp.width, rawBmp.height) > maxIn) maxIn.toFloat() / maxOf(rawBmp.width, rawBmp.height).toFloat() else 1f
             val src = if (scaleIn < 0.99f) {
-                Bitmap.createScaledBitmap(
-                    rawBmp,
-                    (rawBmp.width * scaleIn).toInt().coerceAtLeast(64),
-                    (rawBmp.height * scaleIn).toInt().coerceAtLeast(64),
-                    true
-                ).also { rawBmp.recycle() }
+                Bitmap.createScaledBitmap(rawBmp, (rawBmp.width * scaleIn).toInt().coerceAtLeast(64), (rawBmp.height * scaleIn).toInt().coerceAtLeast(64), true)
+                    .also { rawBmp.recycle() }
             } else rawBmp
 
-            val sw = src.width
-            val sh = src.height
-            val step = TILE - PAD * 2
-            val cols = (sw + step - 1) / step
-            val rows = (sh + step - 1) / step
+            val sw = src.width; val sh = src.height
+            val stepX = (tileW - pad * 2).coerceAtLeast(16)
+            val stepY = (tileH - pad * 2).coerceAtLeast(16)
+            val cols = (sw + stepX - 1) / stepX
+            val rows = (sh + stepY - 1) / stepY
             val totalTiles = cols * rows
 
-            var outScale = 1
-            var outBmp: Bitmap? = null
-            var outPx: IntArray? = null
-            var done = 0
-
             val srcPx = IntArray(sw * sh)
-            src.getPixels(srcPx, 0, sw, 0, 0, sw, sh)
-            src.recycle()
+            src.getPixels(srcPx, 0, sw, 0, 0, sw, sh); src.recycle()
+
+            var outScale = 1; var outBmp: Bitmap? = null; var outPx: IntArray? = null; var done = 0
+            val plane = tileW * tileH
 
             for (ry in 0 until rows) {
                 for (rx in 0 until cols) {
-                    val x0 = rx * step
-                    val y0 = ry * step
-                    val tw = minOf(TILE, sw - x0 + PAD * 2).coerceAtLeast(16)
-                    val th = minOf(TILE, sh - y0 + PAD * 2).coerceAtLeast(16)
-
-                    // Extract padded tile into NCHW FloatBuffer [1, 3, th, tw] in 0..1
-                    val buf = FloatBuffer.allocate(3 * th * tw)
-                    val plane = th * tw
-                    for (y in 0 until th) {
-                        val sy = (y0 - PAD + y).coerceIn(0, sh - 1)
-                        val rowOff = sy * sw
-                        for (x in 0 until tw) {
-                            val sx = (x0 - PAD + x).coerceIn(0, sw - 1)
-                            val p = srcPx[rowOff + sx]
-                            val idx = y * tw + x
-                            buf.put(idx, ((p shr 16) and 0xFF) / 255f)
-                            buf.put(plane + idx, ((p shr 8) and 0xFF) / 255f)
-                            buf.put(plane * 2 + idx, (p and 0xFF) / 255f)
+                    val x0 = rx * stepX; val y0 = ry * stepY
+                    val buf = FloatBuffer.allocate(3 * plane)
+                    for (y in 0 until tileH) {
+                        val sy = (y0 - pad + y).coerceIn(0, sh - 1)
+                        val rOff = sy * sw
+                        for (x in 0 until tileW) {
+                            val sx = (x0 - pad + x).coerceIn(0, sw - 1)
+                            val p = srcPx[rOff + sx]
+                            val rf = ((p shr 16) and 0xFF) / 255f
+                            val gf = ((p shr 8) and 0xFF) / 255f
+                            val bf = (p and 0xFF) / 255f
+                            val idx = y * tileW + x
+                            if (isNchw) {
+                                buf.put(idx, rf); buf.put(plane + idx, gf); buf.put(plane * 2 + idx, bf)
+                            } else {
+                                buf.put(idx * 3, rf); buf.put(idx * 3 + 1, gf); buf.put(idx * 3 + 2, bf)
+                            }
                         }
                     }
 
-                    val shape = longArrayOf(1L, 3L, th.toLong(), tw.toLong())
-                    val tensor = OnnxTensor.createTensor(env, buf, shape)
-                    tensor.use { t ->
-                        session.run(Collections.singletonMap(inputName, t)).use { result ->
-                            val outTensor = result[0] as OnnxTensor
-                            val outShape = outTensor.info.shape
-                            val oh = outShape[2].toInt()
-                            val ow = outShape[3].toInt()
+                    val inShape = if (isNchw) longArrayOf(1L, 3L, tileH.toLong(), tileW.toLong())
+                    else longArrayOf(1L, tileH.toLong(), tileW.toLong(), 3L)
+
+                    OnnxTensor.createTensor(env, buf, inShape).use { tensor ->
+                        session.run(Collections.singletonMap(inputName, tensor)).use { result ->
+                            val outT = result[0] as OnnxTensor
+                            val os = outT.info.shape
+                            val oh = (if (isNchw) os[2] else os[1]).toInt()
+                            val ow = (if (isNchw) os[3] else os[2]).toInt()
                             if (outBmp == null) {
-                                outScale = (ow / tw).coerceIn(1, 4)
+                                outScale = (ow / tileW).coerceIn(1, 4)
                                 outBmp = Bitmap.createBitmap(sw * outScale, sh * outScale, Bitmap.Config.ARGB_8888)
                                 outPx = IntArray(sw * outScale * sh * outScale)
                             }
-                            val outBuf = outTensor.floatBuffer
+                            val outBuf = outT.floatBuffer
                             val outPlane = ow * oh
-                            val fullW = sw * outScale
-                            val validPad = PAD * outScale
-
-                            for (y in validPad until (oh - validPad)) {
-                                val dy = y0 * outScale + (y - validPad)
-                                if (dy < 0 || dy >= sh * outScale) continue
-                                for (x in validPad until (ow - validPad)) {
-                                    val dx = x0 * outScale + (x - validPad)
-                                    if (dx < 0 || dx >= fullW) continue
+                            val fullW = sw * outScale; val fullH = sh * outScale
+                            val vPad = pad * outScale
+                            for (y in vPad until (oh - vPad)) {
+                                val dy = y0 * outScale + (y - vPad)
+                                if (dy !in 0 until fullH) continue
+                                for (x in vPad until (ow - vPad)) {
+                                    val dx = x0 * outScale + (x - vPad)
+                                    if (dx !in 0 until fullW) continue
                                     val ti = y * ow + x
-                                    val r = (outBuf.get(ti).coerceIn(0f, 1f) * 255f).toInt()
-                                    val g = (outBuf.get(outPlane + ti).coerceIn(0f, 1f) * 255f).toInt()
-                                    val b = (outBuf.get(outPlane * 2 + ti).coerceIn(0f, 1f) * 255f).toInt()
-                                    outPx!![dy * fullW + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                                    val r = (if (isNchw) outBuf.get(ti) else outBuf.get(ti * 3)).coerceIn(0f, 1f)
+                                    val g = (if (isNchw) outBuf.get(outPlane + ti) else outBuf.get(ti * 3 + 1)).coerceIn(0f, 1f)
+                                    val b = (if (isNchw) outBuf.get(outPlane * 2 + ti) else outBuf.get(ti * 3 + 2)).coerceIn(0f, 1f)
+                                    outPx!![dy * fullW + dx] = (0xFF shl 24) or ((r * 255f).toInt() shl 16) or ((g * 255f).toInt() shl 8) or (b * 255f).toInt()
                                 }
                             }
                         }
                     }
-
                     done++
-                    val pct = 20 + ((done.toFloat() / totalTiles) * 70f).toInt()
-                    onProgress(pct, "AI реконструкция $done/$totalTiles (${outScale}×)")
+                    onProgress(20 + ((done.toFloat() / totalTiles) * 70f).toInt(), "AI тайл $done/$totalTiles (${outScale}×)")
                 }
             }
 
-            val finalBmp = outBmp ?: return null
-            val finalPx = outPx ?: return null
-            finalBmp.setPixels(finalPx, 0, finalBmp.width, 0, 0, finalBmp.width, finalBmp.height)
+            val finalBmp = outBmp ?: return AiResult(null, "Пустой выход модели")
+            finalBmp.setPixels(outPx!!, 0, finalBmp.width, 0, 0, finalBmp.width, finalBmp.height)
 
             onProgress(95, "Сохранение AI-копии...")
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -260,15 +225,13 @@ object UltraAIEngine {
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/S21UltraCam")
             }
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
-            }
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return AiResult(null, "Ошибка MediaStore")
+            context.contentResolver.openOutputStream(uri)?.use { finalBmp.compress(Bitmap.CompressFormat.JPEG, 96, out) }
             finalBmp.recycle()
-            onProgress(100, "AI готово (${outScale}×)")
-            uri
-        } catch (_: Exception) {
-            null
+            AiResult(uri, null)
+        } catch (e: Throwable) {
+            AiResult(null, "${e.javaClass.simpleName}: ${e.message?.take(110) ?: "unknown"}")
         } finally {
             runCatching { session?.close() }
         }

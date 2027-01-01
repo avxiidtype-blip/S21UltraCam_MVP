@@ -329,14 +329,14 @@ class MainActivity : AppCompatActivity() {
             val aiJobId = ProcessingGalleryStore.create(job.lensLabel, "AI · ${UltraAIEngine.getModelName(this)}", job.thumbnail)
             galleryDialog?.refresh()
             Thread {
-                val aiUri = UltraAIEngine.enhanceUri(this, srcUri) { pct, lbl ->
+                val res = UltraAIEngine.enhanceUri(this, srcUri) { pct, lbl ->
                     ProcessingGalleryStore.update(aiJobId, pct, lbl)
                     runOnUiThread { galleryDialog?.refresh() }
                 }
-                if (aiUri != null) {
-                    ProcessingGalleryStore.complete(aiJobId, "AI готово (копия рядом)", aiUri)
+                if (res.uri != null) {
+                    ProcessingGalleryStore.complete(aiJobId, "AI готово (копия рядом)", res.uri)
                 } else {
-                    ProcessingGalleryStore.fail(aiJobId, "Ошибка AI-реконструкции")
+                    ProcessingGalleryStore.fail(aiJobId, res.error ?: "Ошибка AI")
                 }
                 runOnUiThread { galleryDialog?.refresh() }
             }.start()
