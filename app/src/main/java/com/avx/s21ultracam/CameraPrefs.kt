@@ -26,9 +26,10 @@ class CameraPrefs(context: Context) {
     var accentColor: Int
         get() = p.getInt("accent_color", AccentPalette.colors[0])
         set(v) = p.edit().putInt("accent_color", v).apply()
+    // Default profile set to NAT (index 3 = Натур. / stock) via new key so existing installs switch cleanly
     var styleIndex: Int
-        get() = p.getInt("style_idx", 0).coerceIn(0, IspMode.entries.lastIndex)
-        set(v) = p.edit().putInt("style_idx", v).apply()
+        get() = p.getInt("style_idx_v2", 3).coerceIn(0, IspMode.entries.lastIndex)
+        set(v) = p.edit().putInt("style_idx_v2", v).apply()
     var watermarkIndex: Int
         get() = p.getInt("wm_idx", 0).coerceIn(0, WatermarkStyle.entries.lastIndex)
         set(v) = p.edit().putInt("wm_idx", v).apply()
@@ -39,7 +40,7 @@ class CameraPrefs(context: Context) {
         get() = p.getInt("warmth", 50)
         set(v) = p.edit().putInt("warmth", v).apply()
     var contrast: Int
-        get() = p.getInt("contrast", 55)
+        get() = p.getInt("contrast", 50)
         set(v) = p.edit().putInt("contrast", v).apply()
     var saturation: Int
         get() = p.getInt("saturation", 50)
