@@ -54,6 +54,76 @@ object UltraAIEngine {
         }
     }
 
+
+    fun listBundledAssets(context: Context): List<String> = try {
+        context.assets.list("models")?.filter { it.endsWith(".onnx", ignoreCase = true) } ?: emptyList()
+    } catch (_: Exception) { emptyList() }
+
+    fun importBundledAsset(context: Context, assetName: String): Boolean = try {
+        val dir = File(context.filesDir, "models").apply { mkdirs() }
+        val dst = File(dir, assetName)
+        context.assets.open("models/$assetName").use { inp ->
+            dst.outputStream().use { out -> inp.copyTo(out) }
+        }
+        context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
+            .edit().putString(MODEL_PREF, dst.absolutePath).apply()
+        true
+    } catch (_: Exception) { false }
+
+    fun listDownloadedModels(context: Context): List<File> {
+        val dir = File(context.filesDir, "models")
+        return dir.listFiles()?.filter { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }?.sortedBy { it.name } ?: emptyList()
+    }
+
+    fun selectModelFile(context: Context, file: File) {
+        context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)
+            .edit().putString(MODEL_PREF, file.absolutePath).apply()
+    }
+
+    fun downloadModelFromUrl(
+        context: Context,
+        urlStr: String,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        return try {
+            val cleanUrl = urlStr.trim()
+            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
+            val conn = java.net.URL(cleanUrl).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 12000
+            conn.readTimeout = 30000
+            conn.instanceFollowRedirects = true
+            conn.connect()
+            if (conn.responseCode !in 200..299) return false
+
+            val rawName = cleanUrl.substringBefore('?').substringAfterLast('/')
+                .ifBlank { "downloaded_model.onnx" }
+            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
+            val dir = File(context.filesDir, "models").apply { mkdirs() }
+            val dst = File(dir, safeName)
+            val total = conn.contentLengthLong
+            conn.inputStream.use { inp ->
+                dst.outputStream().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var readTotal = 0L
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        readTotal += n
+                        if (total > 0) onProgress(((readTotal * 100L) / total).toInt().coerceIn(0, 100))
+                    }
+                }
+            }
+            conn.disconnect()
+            if (dst.length() < 1024) { dst.delete(); return false }
+            selectModelFile(context, dst)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun clearModel(context: Context) {
         getSavedModelFile(context)?.delete()
         context.getSharedPreferences("avx_ultracam_v6", Context.MODE_PRIVATE)

@@ -690,32 +690,140 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "ai" -> {
-                addBackRow("UltraAI (ONNX Runtime)")
+                addBackRow("UltraAI · Каталог моделей")
+
+                // Active model & direct downloader / file picker
                 addCard { card ->
                     val cur = UltraAIEngine.getModelName(this) ?: "Не выбрана"
                     card.addView(TextView(this).apply {
-                        text = "Модель: $cur"
+                        text = "Активная модель: $cur"
                         textSize = 14f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
                     })
                     card.addView(TextView(this).apply {
-                        text = "Работает тайлами 256×256 с перекрытием прямо на SD888. Оригинал сохраняется отдельно, AI-версия создаётся рядом (_AI.jpg) по кнопке ✨ AI в Галерее."
-                        textSize = 11f; setTextColor(th.sub); setPadding(0, dp(6), 0, dp(12))
+                        text = "Работает тайлами 256×256. Оригинал остаётся нетронутым, AI-копия сохраняется рядом по кнопке ✨ AI в Галерее."
+                        textSize = 11f; setTextColor(th.sub); setPadding(0, dp(4), 0, dp(10))
                     })
-                    card.addView(TextView(this).apply {
-                        text = "Выбрать .onnx модель с телефона"
-                        textSize = 13f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+                    val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    btnRow.addView(TextView(this).apply {
+                        text = "Выбрать .onnx"
+                        textSize = 12f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
                         setTextColor(Color.WHITE)
-                        background = roundedBg(ac, 16f)
-                        setPadding(dp(14), dp(11), dp(14), dp(11))
+                        background = roundedBg(ac, 14f)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
                         setOnClickListener { onnxPickerLauncher.launch(arrayOf("*/*")) }
                     })
+                    val urlEt = EditText(this).apply {
+                        hint = "Прямая ссылка https://.../model.onnx"
+                        textSize = 11f; setTextColor(th.text); singleLine = true
+                    }
+                    val dlStatus = TextView(this).apply { textSize = 11f; setTextColor(ac); setPadding(0, dp(4), 0, 0) }
+                    btnRow.addView(TextView(this).apply {
+                        text = "Скачать URL"
+                        textSize = 12f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(th.text)
+                        background = roundedBg(acSoft, 14f)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        setOnClickListener {
+                            val link = urlEt.text.toString()
+                            if (link.isBlank()) { dlStatus.text = "Вставь прямую ссылку на .onnx выше"; return@setOnClickListener }
+                            dlStatus.text = "Загрузка..."
+                            Thread {
+                                val ok = UltraAIEngine.downloadModelFromUrl(this@MainActivity, link) { p ->
+                                    runOnUiThread { dlStatus.text = "Загрузка: $p%" }
+                                }
+                                runOnUiThread {
+                                    dlStatus.text = if (ok) "Готово! Модель активирована." else "Не удалось скачать (проверь прямую ссылку)"
+                                    if (ok) buildOptionsScreen()
+                                }
+                            }.start()
+                        }
+                    })
+                    card.addView(urlEt)
+                    card.addView(btnRow)
+                    card.addView(dlStatus)
                     if (UltraAIEngine.getSavedModelFile(this) != null) {
                         card.addView(TextView(this).apply {
-                            text = "Удалить модель"
-                            textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xFFE53935.toInt())
-                            setPadding(0, dp(12), 0, dp(2))
+                            text = "Отключить активную модель"
+                            textSize = 11f; gravity = Gravity.CENTER; setTextColor(0xFFE53935.toInt())
+                            setPadding(0, dp(8), 0, 0)
                             setOnClickListener { UltraAIEngine.clearModel(this@MainActivity); buildOptionsScreen() }
                         })
+                    }
+                }
+
+                // Bundled (baked in APK assets/models/) + Downloaded local .onnx files
+                val bundled = UltraAIEngine.listBundledAssets(this)
+                val downloaded = UltraAIEngine.listDownloadedModels(this)
+                if (bundled.isNotEmpty() || downloaded.isNotEmpty()) {
+                    addCard { card ->
+                        card.addView(TextView(this).apply {
+                            text = "Готовые модели на телефоне"
+                            textSize = 13f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                            setPadding(0, 0, 0, dp(6))
+                        })
+                        for (a in bundled) {
+                            card.addView(TextView(this).apply {
+                                text = "📦 Вшита: $a (нажми чтобы включить)"
+                                textSize = 12f; setTextColor(ac); setPadding(0, dp(6), 0, dp(6))
+                                setOnClickListener {
+                                    UltraAIEngine.importBundledAsset(this@MainActivity, a)
+                                    buildOptionsScreen()
+                                }
+                            })
+                        }
+                        for (f in downloaded) {
+                            val mb = String.format("%.1f МБ", f.length() / (1024f * 1024f))
+                            val isAct = UltraAIEngine.getModelName(this) == f.name
+                            card.addView(TextView(this).apply {
+                                text = "${if (isAct) "✓ " else "• "}${f.name} ($mb)"
+                                textSize = 12f; setTextColor(if (isAct) ac else th.text); setPadding(0, dp(5), 0, dp(5))
+                                setOnClickListener { UltraAIEngine.selectModelFile(this@MainActivity, f); buildOptionsScreen() }
+                            })
+                        }
+                    }
+                }
+
+                // Categorized Catalog with Difficulty Badges & Purpose
+                for (cat in AiCategory.entries) {
+                    val items = AiModelCatalog.presets.filter { it.category == cat }
+                    if (items.isEmpty()) continue
+                    root.addView(TextView(this).apply {
+                        text = cat.label
+                        textSize = 13f; setTextColor(ac); typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(4), dp(8), 0, dp(4))
+                    })
+                    for (m in items) {
+                        addCard { card ->
+                            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                            top.addView(TextView(this).apply {
+                                text = m.name; textSize = 14f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            })
+                            top.addView(TextView(this).apply {
+                                text = m.difficulty.label; textSize = 9f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+                                background = roundedBg(m.difficulty.colorHex, 10f)
+                                setPadding(dp(8), dp(3), dp(8), dp(3))
+                            })
+                            card.addView(top)
+                            card.addView(TextView(this).apply {
+                                text = "${m.scaleLabel}  ·  ${m.estSize}  ·  ${m.bestFor}"
+                                textSize = 11f; setTextColor(ac); setPadding(0, dp(2), 0, dp(4))
+                            })
+                            card.addView(TextView(this).apply {
+                                text = m.summary
+                                textSize = 11f; setTextColor(th.sub)
+                            })
+                            card.addView(TextView(this).apply {
+                                text = "Открыть страницу модели ↗"
+                                textSize = 11f; setTextColor(th.text); typeface = Typeface.DEFAULT_BOLD
+                                setPadding(0, dp(8), 0, 0)
+                                setOnClickListener {
+                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.repoUrl))) }
+                                }
+                            })
+                        }
                     }
                 }
             }
