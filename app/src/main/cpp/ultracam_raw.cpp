@@ -314,7 +314,7 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgb(JNIEnv* env, jobject, jin
     float blackSub = std::max(0.0f, pBlack * 0.90f);
     float rawSpan = std::max(0.06f, pWhite - blackSub);
     // v0.9.3: Natural exposure target (0.72) keeps bright highlights crisp
-    float gain = std::clamp(0.72f / rawSpan, 0.85f, 10.0f);
+    float gain = std::clamp(0.80f / rawSpan, 0.90f, 10.0f);
     if (pMed * gain < 0.11f) {
         gain = std::min(10.0f, gain * 1.35f);
     }
@@ -484,7 +484,7 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
     float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
     float pMed   = n > 0 ? samples[n / 2] : 0.2f;
     float blackSub = std::max(0.0f, pBlack * 0.90f);
-    float gain = std::clamp(0.72f / std::max(0.06f, pWhite - blackSub), 0.85f, 10.0f);
+    float gain = std::clamp(0.80f / std::max(0.06f, pWhite - blackSub), 0.90f, 10.0f);
     if (pMed * gain < 0.11f) gain = std::min(10.0f, gain * 1.35f);
 
     const float sx = static_cast<float>(ow) / static_cast<float>(dstW);
