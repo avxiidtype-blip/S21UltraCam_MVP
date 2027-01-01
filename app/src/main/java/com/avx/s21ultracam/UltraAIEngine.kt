@@ -37,7 +37,8 @@ object UltraAIEngine {
 
     fun getModelName(context: Context): String? = getSavedModelFile(context)?.name
 
-    fun importModelFromUri(context: Context, uri: Uri, displayName: String): Boolean = try {
+    fun importModelFromUri(context: Context, uri: Uri, displayName: String): Boolean {
+        return try {
         val dir = File(context.filesDir, "models").apply { mkdirs() }
         val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
@@ -47,7 +48,8 @@ object UltraAIEngine {
         } ?: return false
         selectModelFile(context, dst)
         true
-    } catch (_: Exception) { false }
+        } catch (_: Exception) { false }
+    }
 
     fun listBundledAssets(context: Context): List<String> = try {
         context.assets.list("models")?.filter { it.endsWith(".onnx", ignoreCase = true) } ?: emptyList()
@@ -73,7 +75,8 @@ object UltraAIEngine {
             .edit().putString(MODEL_PREF, file.absolutePath).apply()
     }
 
-    fun downloadModelFromUrl(context: Context, urlStr: String, onProgress: (Int) -> Unit): Boolean = try {
+    fun downloadModelFromUrl(context: Context, urlStr: String, onProgress: (Int) -> Unit): Boolean {
+        return try {
         val cleanUrl = urlStr.trim()
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
         val conn = URL(cleanUrl).openConnection() as HttpURLConnection
@@ -99,7 +102,8 @@ object UltraAIEngine {
         if (dst.length() < 1024) { dst.delete(); return false }
         selectModelFile(context, dst)
         true
-    } catch (_: Exception) { false }
+        } catch (_: Exception) { false }
+    }
 
     fun clearModel(context: Context) {
         getSavedModelFile(context)?.delete()
@@ -227,7 +231,7 @@ object UltraAIEngine {
             }
             val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return AiResult(null, "Ошибка MediaStore")
-            context.contentResolver.openOutputStream(uri)?.use { finalBmp.compress(Bitmap.CompressFormat.JPEG, 96, out) }
+            context.contentResolver.openOutputStream(uri)?.use { out -> finalBmp.compress(Bitmap.CompressFormat.JPEG, 96, out) }
             finalBmp.recycle()
             AiResult(uri, null)
         } catch (e: Throwable) {
