@@ -297,7 +297,282 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgb(JNIEnv* env, jobject, jin
     // 1. Auto-analyze real linear luminance percentiles (kills dark flat foggy output!)
     std::vector<float> samples;
     samples.reserve(count / 64 + 16);
-    // Real Camera2 WB gains are kept intact (no global Gray-World pull -> vivid yellows & reds!)
+    for (size_t i = 0; i < count; i += 64) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        samples.push_back(lum);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;           // 2nd percentile -> kill residual veil
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;   // 98th percentile -> auto-exposure target
+    float pMed   = n > 0 ? samples[n / 2] : 0.2f;            // median for shadow brightness boost
+
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float rawSpan = std::max(0.04f, pWhite - blackSub);
+    // Boost dark night stacks cleanly up toward natural exposure (capped at 14x to avoid noise explosion)
+    float gain = std::clamp(0.88f / rawSpan, 1.0f, 14.0f);
+    if (pMed * gain < 0.14f) {
+        gain = std::min(14.0f, gain * 1.6f);
+    }
+
+    // 2. Render with Auto-Gain + White Balance + Filmic Tone Mapping + sRGB Gamma
+    rawRunStrips(oh, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * ow; i < static_cast<size_t>(y1) * ow; ++i) {
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            float r = std::max(0.0f, gRaw.accR[i] * inv * gR - blackSub) * gain;
+            float g = std::max(0.0f, gRaw.accG[i] * inv * gG - blackSub) * gain;
+            float b = std::max(0.0f, gRaw.accB[i] * inv * gB - blackSub) * gain;
+
+            // Gentle saturation recovery after linear-to-sRGB
+            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+            r = std::max(0.0f, lum + (r - lum) * 1.28f);
+            g = std::max(0.0f, lum + (g - lum) * 1.24f);
+            b = std::max(0.0f, lum + (b - lum) * 1.28f);
+
+            auto tone = [](float x) {
+                float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+                return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
+            };
+            out[i] = (0xFFu << 24) | (tone(r) << 16) | (tone(g) << 8) | tone(b);
+        }
+    });
+    env->SetIntArrayRegion(outPixels, 0, static_cast<jsize>(count), reinterpret_cast<const jint*>(out.data()));
+}
+
+// Writes genuine uncompressed 16-bit Linear RGB DNG (opens in Lightroom Mobile, Snapseed, Samsung Gallery!)
+static void writeU16(FILE* f, uint16_t v) { fwrite(&v, 2, 1, f); }
+static void writeU32(FILE* f, uint32_t v) { fwrite(&v, 4, 1, f); }
+static void writeTag(FILE* f, uint16_t tag, uint16_t type, uint32_t count, uint32_t val) {
+    writeU16(f, tag); writeU16(f, type); writeU32(f, count); writeU32(f, val);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawWriteLinearDng(
+    JNIEnv* env, jobject, jstring filePath, jint exifOrientation,
+    jintArray cmNumArr, jintArray cmDenArr
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    const char* path = env->GetStringUTFChars(filePath, nullptr);
+    FILE* f = fopen(path, "wb");
+    env->ReleaseStringUTFChars(filePath, path);
+    if (!f) return JNI_FALSE;
+
+    const uint32_t w = static_cast<uint32_t>(gRaw.outW);
+    const uint32_t h = static_cast<uint32_t>(gRaw.outH);
+    const size_t count = static_cast<size_t>(w) * h;
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+
+    // Auto-exposure calibration so Linear DNG thumbnail looks naturally bright in Gallery & Lightroom
+    std::vector<float> samples;
+    samples.reserve(count / 64 + 16);
+    for (size_t i = 0; i < count; i += 64) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        samples.push_back(0.299f * r + 0.587f * g + 0.114f * b);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float gain = std::clamp(0.85f / std::max(0.04f, pWhite - blackSub), 1.0f, 10.0f);
+
+    const uint32_t numTags = 14;
+    const uint32_t ifdOffset = 8;
+    const uint32_t afterIfd = ifdOffset + 2 + numTags * 12 + 4;
+    const uint32_t bitsOffset = afterIfd;               // 3 x uint16 + 2 pad = 8 bytes
+    const uint32_t neutralOffset = bitsOffset + 8;      // 3 x RATIONAL = 24 bytes
+    const uint32_t matrixOffset = neutralOffset + 24;   // 9 x SRATIONAL = 72 bytes
+    const uint32_t stripOffset = matrixOffset + 72;
+    const uint32_t stripBytes = w * h * 6;
+
+    fputs("II", f);
+    writeU16(f, 42);
+    writeU32(f, ifdOffset);
+
+    writeU16(f, static_cast<uint16_t>(numTags));
+    writeTag(f, 254, 4, 1, 0);               // NewSubfileType = full-res
+    writeTag(f, 256, 4, 1, w);               // ImageWidth
+    writeTag(f, 257, 4, 1, h);               // ImageLength
+    writeTag(f, 258, 3, 3, bitsOffset);      // BitsPerSample = 16,16,16
+    writeTag(f, 259, 3, 1, 1);               // Compression = None
+    writeTag(f, 262, 3, 1, 34892);           // PhotometricInterpretation = LinearRaw
+    writeTag(f, 273, 4, 1, stripOffset);     // StripOffsets
+    writeTag(f, 274, 3, 1, static_cast<uint32_t>(exifOrientation));
+    writeTag(f, 277, 3, 1, 3);               // SamplesPerPixel = 3
+    writeTag(f, 278, 4, 1, h);               // RowsPerStrip
+    writeTag(f, 279, 4, 1, stripBytes);      // StripByteCounts
+    writeTag(f, 50706, 1, 4, 0x00000401u);   // DNGVersion 1.4.0.0
+    writeTag(f, 50721, 10, 9, matrixOffset); // ColorMatrix1 (real sensor transform)
+    writeTag(f, 50728, 5, 3, neutralOffset); // AsShotNeutral (1,1,1 since WB already applied)
+    writeU32(f, 0);
+
+    writeU16(f, 16); writeU16(f, 16); writeU16(f, 16); writeU16(f, 0);
+
+    // AsShotNeutral = (1, 1, 1) because live WB gains are already baked cleanly
+    for (int i = 0; i < 3; ++i) { writeU32(f, 1000); writeU32(f, 1000); }
+
+    // Write real ColorMatrix1 from CameraCharacteristics.SENSOR_COLOR_TRANSFORM1
+    int32_t cmNum[9] = { 1000, 0, 0,  0, 1000, 0,  0, 0, 1000 };
+    int32_t cmDen[9] = { 1000, 1000, 1000,  1000, 1000, 1000,  1000, 1000, 1000 };
+    if (cmNumArr && cmDenArr && env->GetArrayLength(cmNumArr) >= 9 && env->GetArrayLength(cmDenArr) >= 9) {
+        env->GetIntArrayRegion(cmNumArr, 0, 9, cmNum);
+        env->GetIntArrayRegion(cmDenArr, 0, 9, cmDen);
+    }
+    for (int i = 0; i < 9; ++i) {
+        int32_t d = cmDen[i] == 0 ? 1 : cmDen[i];
+        writeU32(f, static_cast<uint32_t>(cmNum[i]));
+        writeU32(f, static_cast<uint32_t>(d));
+    }
+
+    std::vector<uint16_t> rowBuf(w * 3);
+    for (uint32_t y = 0; y < h; ++y) {
+        size_t base = static_cast<size_t>(y) * w;
+        for (uint32_t x = 0; x < w; ++x) {
+            size_t i = base + x;
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            float r = std::max(0.0f, gRaw.accR[i] * inv * gR - blackSub) * gain;
+            float g = std::max(0.0f, gRaw.accG[i] * inv * gG - blackSub) * gain;
+            float b = std::max(0.0f, gRaw.accB[i] * inv * gB - blackSub) * gain;
+            rowBuf[x * 3 + 0] = static_cast<uint16_t>(clampf01(r) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 1] = static_cast<uint16_t>(clampf01(g) * 65535.0f + 0.5f);
+            rowBuf[x * 3 + 2] = static_cast<uint16_t>(clampf01(b) * 65535.0f + 0.5f);
+        }
+        fwrite(rowBuf.data(), sizeof(uint16_t), w * 3, f);
+    }
+    fclose(f);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawClear(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    gRaw = RawStackState();
+}
+
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
+    JNIEnv* env, jobject, jintArray outPixels, jint dstW, jint dstH
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    const int ow = gRaw.outW, oh = gRaw.outH;
+    const size_t dstCount = static_cast<size_t>(dstW) * dstH;
+    std::vector<uint32_t> out(dstCount);
+    const float gR = gRaw.wbGainR, gG = gRaw.wbGainG, gB = gRaw.wbGainB;
+
+    // Sample percentiles from full accumulated buffer
+    const size_t fullCount = static_cast<size_t>(ow) * oh;
+    std::vector<float> samples;
+    samples.reserve(fullCount / 128 + 16);
+    for (size_t i = 0; i < fullCount; i += 128) {
+        float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+        float r = gRaw.accR[i] * inv * gR;
+        float g = gRaw.accG[i] * inv * gG;
+        float b = gRaw.accB[i] * inv * gB;
+        samples.push_back(0.299f * r + 0.587f * g + 0.114f * b);
+    }
+    std::sort(samples.begin(), samples.end());
+    const size_t n = samples.size();
+    float pBlack = n > 0 ? samples[n / 50] : 0.0f;
+    float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
+    float pMed   = n > 0 ? samples[n / 2] : 0.2f;
+    float blackSub = std::max(0.0f, pBlack * 0.85f);
+    float gain = std::clamp(0.88f / std::max(0.04f, pWhite - blackSub), 1.0f, 14.0f);
+    if (pMed * gain < 0.14f) gain = std::min(14.0f, gain * 1.6f);
+
+    const float sx = static_cast<float>(ow) / static_cast<float>(dstW);
+    const float sy = static_cast<float>(oh) / static_cast<float>(dstH);
+
+    rawRunStrips(dstH, [&](int y0, int y1) {
+        auto tone = [](float x) {
+            float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+            return static_cast<uint32_t>(std::clamp(std::pow(clampf01(mapped), 1.0f / 2.2f) * 255.0f + 0.5f, 0.0f, 255.0f));
+        };
+        for (int dy = y0; dy < y1; ++dy) {
+            float fySrc = dy * sy;
+            int y0i = std::min(oh - 1, static_cast<int>(fySrc));
+            int y1i = std::min(oh - 1, y0i + 1);
+            float wy = fySrc - y0i;
+            size_t r0 = static_cast<size_t>(y0i) * ow;
+            size_t r1 = static_cast<size_t>(y1i) * ow;
+            size_t dRow = static_cast<size_t>(dy) * dstW;
+            for (int dx = 0; dx < dstW; ++dx) {
+                float fxSrc = dx * sx;
+                int x0i = std::min(ow - 1, static_cast<int>(fxSrc));
+                int x1i = std::min(ow - 1, x0i + 1);
+                float wx = fxSrc - x0i;
+                float w00 = (1.0f - wx) * (1.0f - wy);
+                float w10 = wx * (1.0f - wy);
+                float w01 = (1.0f - wx) * wy;
+                float w11 = wx * wy;
+                auto samp = [&](const std::vector<float>& ch, float gMul) {
+                    float v00 = ch[r0 + x0i] / std::max(gRaw.accW[r0 + x0i], 1e-4f);
+                    float v10 = ch[r0 + x1i] / std::max(gRaw.accW[r0 + x1i], 1e-4f);
+                    float v01 = ch[r1 + x0i] / std::max(gRaw.accW[r1 + x0i], 1e-4f);
+                    float v11 = ch[r1 + x1i] / std::max(gRaw.accW[r1 + x1i], 1e-4f);
+                    return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) * gMul;
+                };
+                float r = std::max(0.0f, samp(gRaw.accR, gR) - blackSub) * gain;
+                float g = std::max(0.0f, samp(gRaw.accG, gG) - blackSub) * gain;
+                float b = std::max(0.0f, samp(gRaw.accB, gB) - blackSub) * gain;
+                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                r = std::max(0.0f, lum + (r - lum) * 1.28f);
+                g = std::max(0.0f, lum + (g - lum) * 1.24f);
+                b = std::max(0.0f, lum + (b - lum) * 1.28f);
+                out[dRow + dx] = (0xFFu << 24) | (tone(r) << 16) | (tone(g) << 8) | tone(b);
+            }
+        }
+    });
+    env->SetIntArrayRegion(outPixels, 0, static_cast<jsize>(dstCount), reinterpret_cast<const jint*>(out.data()));
+}
+
+
+// -------------------------------------------------------------------------
+// v0.7 VELVET RAW DENOISE (executes ONCE on the linear 32-bit float stack
+// BEFORE both Linear DNG export and sRGB JPEG rendering!):
+//   1. Per-channel R/G/B black-point subtraction (kills magenta shadow cast)
+//   2. 3-scale A-Trous Wavelet Chroma Denoise (step = 1, 2, 4 -> wipes out
+//      1px to 9px purple/green noise blobs even at 48MP!)
+//   3. Adaptive Edge-Preserving Luminance Smoothing (strong in dark flat
+//      shadows, zero blur on fork/plate/wood/text edges!)
+//   4. Smooth Shadow Color Desaturation (Y < 0.09)
+//   5. Shadow-safe gentle detail recovery (zero bright white halos!)
+// -------------------------------------------------------------------------
+extern "C" JNIEXPORT void JNICALL
+Java_com_avx_s21ultracam_NativeRawEngine_rawApplyVelvetDenoise(
+    JNIEnv*, jobject, jfloat strengthPct
+) {
+    std::lock_guard<std::mutex> lock(gRawMutex);
+    if (gRaw.denoised || gRaw.outW <= 0 || gRaw.outH <= 0) return;
+
+    const int w = gRaw.outW;
+    const int h = gRaw.outH;
+    const size_t count = static_cast<size_t>(w) * h;
+    const float str = std::clamp(strengthPct / 55.0f, 0.2f, 2.0f);
+
+    // 1. Convert accumulated weighted average to linear RGB AND apply WB gains FIRST!
+    //    (Previously WB was applied AFTER Y/Cb/Cr Shadow Desat -> caused purple/magenta explosion!)
+    const float wR0 = gRaw.wbGainR, wG0 = gRaw.wbGainG, wB0 = gRaw.wbGainB;
+    std::vector<float> R(count), G(count), B(count);
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+    size_t sumN = 0;
+    rawRunStrips(h, [&](int y0, int y1) {
+        for (size_t i = static_cast<size_t>(y0) * w; i < static_cast<size_t>(y1) * w; ++i) {
+            float inv = 1.0f / std::max(gRaw.accW[i], 1e-4f);
+            R[i] = gRaw.accR[i] * inv * wR0;
+            G[i] = gRaw.accG[i] * inv * wG0;
+            B[i] = gRaw.accB[i] * inv * wB0;
+        }
+    });
+    // Gentle Gray-World safety clamp so faulty Camera2 WB can never turn frames magenta/purple
+    // Real Camera2 WB gains kept intact (no global Gray-World pull -> vivid yellows & reds!)
     // Mark WB baked so rawWriteLinearDng() and rawRenderSrgbScaled() NEVER double-multiply WB!
     gRaw.wbGainR = 1.0f;
     gRaw.wbGainG = 1.0f;
