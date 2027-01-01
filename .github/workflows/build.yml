@@ -19,6 +19,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Ensure AI models folder exists (optional bake-in)
+        run: |
+          mkdir -p app/src/main/assets/models
+          # Optional: drop any direct .onnx URL below to bake into the APK automatically:
+          # curl -L "<DIRECT_ONNX_URL>" -o app/src/main/assets/models/my_model.onnx
+
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
