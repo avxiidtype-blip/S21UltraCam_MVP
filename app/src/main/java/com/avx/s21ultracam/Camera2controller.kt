@@ -469,7 +469,7 @@ class Camera2Controller(
                 // Multipliers on live AE shutter time for TRUE HDR exposure bracketing
                 val shutterMults = when {
                     nightMode -> floatArrayOf(0.5f, 1.0f, 1.8f, 2.4f, 1.0f)
-                    useHdrBracket -> floatArrayOf(0.28f, 1.0f, 2.2f, 0.5f, 1.5f)
+                    useHdrBracket -> floatArrayOf(0.50f, 1.0f, 1.50f, 0.75f, 1.25f)
                     else -> floatArrayOf(1.0f)
                 }
 
@@ -504,7 +504,7 @@ class Camera2Controller(
                 onProgress(5, "Кадр 0 / $burstCount")
                 val cb = object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
-                        if (lastIsoUsed == 0 || r == requests[0]) {
+                        if (r == requests[0]) {
                             lastIsoUsed = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: baseIso
                             lastShutterUsed = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: baseNs
                         }
@@ -651,12 +651,14 @@ class Camera2Controller(
                     bmp = rot
                 }
 
+                // v0.9.3 One-Owner Rule: RAW already ran Velvet Wavelet NR, Auto-Gain & CCM.
+                // Never double-run Dehaze, Denoise, or Sharpen on top of Indigo RAW!
                 val cfg = ProcessConfig(
                     mode = IspMode.entries[prefs.styleIndex],
                     adaptiveHdr = false,
-                    nightMode = nightMode,
-                    dehaze = prefs.dehazeOn,
-                    smartDenoise = prefs.smartDenoise,
+                    nightMode = false,
+                    dehaze = false,
+                    smartDenoise = false,
                     halationOn = prefs.halationOn,
                     focusDiopters = liveFocusDiopters,
                     watermarkStyle = WatermarkStyle.entries[prefs.watermarkIndex],
@@ -666,11 +668,11 @@ class Camera2Controller(
                     shutterNs = lastShutterUsed,
                     accentColor = prefs.accentColor,
                     warmth = prefs.warmth,
-                    contrast = prefs.contrast,
-                    saturation = prefs.saturation,
-                    dehazeLevel = prefs.dehazeLevel,
-                    denoiseLevel = prefs.denoiseLevel,
-                    sharpenLevel = prefs.sharpenLevel,
+                    contrast = (prefs.contrast * 0.78f).toInt().coerceIn(20, 80),
+                    saturation = (prefs.saturation * 0.85f).toInt().coerceIn(25, 80),
+                    dehazeLevel = 0,
+                    denoiseLevel = 0,
+                    sharpenLevel = 0,
                     vignetteLevel = prefs.vignetteLevel,
                     grainLevel = prefs.grainLevel
                 )
