@@ -311,12 +311,12 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgb(JNIEnv* env, jobject, jin
     float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;   // 98th percentile -> auto-exposure target
     float pMed   = n > 0 ? samples[n / 2] : 0.2f;            // median for shadow brightness boost
 
-    float blackSub = std::max(0.0f, pBlack * 1.05f);
-    float rawSpan = std::max(0.04f, pWhite - blackSub);
-    // Boost dark night stacks cleanly up toward natural exposure (capped at 14x to avoid noise explosion)
-    float gain = std::clamp(0.88f / rawSpan, 1.0f, 14.0f);
-    if (pMed * gain < 0.14f) {
-        gain = std::min(14.0f, gain * 1.6f);
+    float blackSub = std::max(0.0f, pBlack * 0.90f);
+    float rawSpan = std::max(0.06f, pWhite - blackSub);
+    // v0.9.3: Natural exposure target (0.72) keeps bright highlights crisp
+    float gain = std::clamp(0.72f / rawSpan, 0.85f, 10.0f);
+    if (pMed * gain < 0.11f) {
+        gain = std::min(10.0f, gain * 1.35f);
     }
 
     // 2. Render with Auto-Gain + White Balance + Filmic Tone Mapping + sRGB Gamma
@@ -483,9 +483,9 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
     float pBlack = n > 0 ? samples[n / 50] : 0.0f;
     float pWhite = n > 0 ? samples[(n * 98) / 100] : 1.0f;
     float pMed   = n > 0 ? samples[n / 2] : 0.2f;
-    float blackSub = std::max(0.0f, pBlack * 1.05f);
-    float gain = std::clamp(0.88f / std::max(0.04f, pWhite - blackSub), 1.0f, 14.0f);
-    if (pMed * gain < 0.14f) gain = std::min(14.0f, gain * 1.6f);
+    float blackSub = std::max(0.0f, pBlack * 0.90f);
+    float gain = std::clamp(0.72f / std::max(0.06f, pWhite - blackSub), 0.85f, 10.0f);
+    if (pMed * gain < 0.11f) gain = std::min(10.0f, gain * 1.35f);
 
     const float sx = static_cast<float>(ow) / static_cast<float>(dstW);
     const float sy = static_cast<float>(oh) / static_cast<float>(dstH);
@@ -522,14 +522,14 @@ Java_com_avx_s21ultracam_NativeRawEngine_rawRenderSrgbScaled(
                 float r = std::max(0.0f, samp(gRaw.accR, gR) - blackSub) * gain;
                 float g = std::max(0.0f, samp(gRaw.accG, gG) - blackSub) * gain;
                 float b = std::max(0.0f, samp(gRaw.accB, gB) - blackSub) * gain;
-                // Sensor-to-sRGB cross-channel color separation (CCM boost) + rich contrast
-                float nr = std::max(0.0f,  1.42f * r - 0.34f * g - 0.08f * b);
-                float ng = std::max(0.0f, -0.18f * r + 1.32f * g - 0.14f * b);
-                float nb = std::max(0.0f, -0.05f * r - 0.25f * g + 1.30f * b);
+                // v0.9.3: Balanced CCM color separation (rich yet natural, zero overcooking)
+                float nr = std::max(0.0f,  1.22f * r - 0.17f * g - 0.05f * b);
+                float ng = std::max(0.0f, -0.10f * r + 1.18f * g - 0.08f * b);
+                float nb = std::max(0.0f, -0.03f * r - 0.13f * g + 1.16f * b);
                 float lum = 0.299f * nr + 0.587f * ng + 0.114f * nb;
-                r = std::max(0.0f, lum + (nr - lum) * 1.18f);
-                g = std::max(0.0f, lum + (ng - lum) * 1.16f);
-                b = std::max(0.0f, lum + (nb - lum) * 1.18f);
+                r = std::max(0.0f, lum + (nr - lum) * 1.08f);
+                g = std::max(0.0f, lum + (ng - lum) * 1.06f);
+                b = std::max(0.0f, lum + (nb - lum) * 1.08f);
                 out[dRow + dx] = (0xFFu << 24) | (tone(r) << 16) | (tone(g) << 8) | tone(b);
             }
         }

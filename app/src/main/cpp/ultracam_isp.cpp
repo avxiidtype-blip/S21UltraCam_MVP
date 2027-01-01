@@ -142,57 +142,66 @@ Java_com_avx_s21ultracam_NativeIsp_processMultiFrame(
             }
         });
 
-        // Align secondary frames on a 6x6 tile grid (handles tilt & handheld rotation!)
-        const int tilesX = 6;
-        const int tilesY = 6;
-        const int tileW = w / tilesX;
-        const int tileH = h / tilesY;
-        const int searchR = 14; // pixels search radius
+        // v0.9.3: Global shift alignment + SAD rejection (ZERO rectangular 6x6 tile seams!)
+        const int searchR = 16;
+        const int cx0 = std::max(searchR + 4, w / 6);
+        const int cy0 = std::max(searchR + 4, h / 6);
+        const int cx1 = std::min(w - searchR - 4, (w * 5) / 6);
+        const int cy1 = std::min(h - searchR - 4, (h * 5) / 6);
 
         for (int f = 1; f < numFrames; ++f) {
             const uint32_t* sec = reinterpret_cast<const uint32_t*>(ptrs[f]);
-            int shiftsX[tilesY][tilesX];
-            int shiftsY[tilesY][tilesX];
 
-            // Compute per-tile shift via coarse SAD (step 4)
-            for (int ty = 0; ty < tilesY; ++ty) {
-                for (int tx = 0; tx < tilesX; ++tx) {
-                    int x0 = tx * tileW + searchR + 4;
-                    int y0 = ty * tileH + searchR + 4;
-                    int x1 = std::min(w - searchR - 4, (tx + 1) * tileW);
-                    int y1 = std::min(h - searchR - 4, (ty + 1) * tileH);
-
-                    int bdx = 0, bdy = 0;
-                    long bestSad = 1L << 60;
-                    for (int dy = -searchR; dy <= searchR; dy += 2) {
-                        for (int dx = -searchR; dx <= searchR; dx += 2) {
-                            long sad = 0;
-                            for (int y = y0; y < y1; y += 8) {
-                                int rr = y * w;
-                                int sr = (y + dy) * w;
-                                for (int x = x0; x < x1; x += 8) {
-                                    float ly1 = lumaOf(ref[rr + x]);
-                                    float ly2 = lumaOf(sec[sr + x + dx]);
-                                    sad += static_cast<long>(std::fabs(ly1 - ly2));
-                                }
-                            }
-                            if (sad < bestSad) { bestSad = sad; bdx = dx; bdy = dy; }
+            // 1. Coarse global search (step 2 in shift, step 12 in pixels)
+            int bdx = 0, bdy = 0;
+            long bestSad = 1L << 60;
+            long sampleCount = 0;
+            for (int dy = -searchR; dy <= searchR; dy += 2) {
+                for (int dx = -searchR; dx <= searchR; dx += 2) {
+                    long sad = 0;
+                    long cnt = 0;
+                    for (int y = cy0; y < cy1; y += 12) {
+                        int rr = y * w;
+                        int sr = (y + dy) * w;
+                        for (int x = cx0; x < cx1; x += 12) {
+                            sad += static_cast<long>(std::fabs(lumaOf(ref[rr + x]) - lumaOf(sec[sr + x + dx])));
+                            cnt++;
                         }
                     }
-                    shiftsX[ty][tx] = bdx;
-                    shiftsY[ty][tx] = bdy;
+                    if (sad < bestSad) { bestSad = sad; bdx = dx; bdy = dy; sampleCount = cnt; }
                 }
             }
 
-            // Merge aligned tiles with Mertens weight + motion ghost rejection
+            // 2. Fine +-1px refinement around best coarse global shift
+            int fdx = bdx, fdy = bdy;
+            for (int dy = bdy - 1; dy <= bdy + 1; ++dy) {
+                for (int dx = bdx - 1; dx <= bdx + 1; ++dx) {
+                    if (dx < -searchR || dx > searchR || dy < -searchR || dy > searchR) continue;
+                    long sad = 0;
+                    long cnt = 0;
+                    for (int y = cy0; y < cy1; y += 10) {
+                        int rr = y * w;
+                        int sr = (y + dy) * w;
+                        for (int x = cx0; x < cx1; x += 10) {
+                            sad += static_cast<long>(std::fabs(lumaOf(ref[rr + x]) - lumaOf(sec[sr + x + dx])));
+                            cnt++;
+                        }
+                    }
+                    if (sad < bestSad) { bestSad = sad; fdx = dx; fdy = dy; sampleCount = cnt; }
+                }
+            }
+
+            // 3. Reject heavily shifted/shaky frames instead of tearing geometry
+            float meanDiff = sampleCount > 0 ? static_cast<float>(bestSad) / static_cast<float>(sampleCount) : 999.0f;
+            if (!adaptiveHdr && meanDiff > 34.0f) continue;
+
+            // Merge with uniform global shift (no seam artifacts ever!)
             runStrips(h, [&](int y0, int y1) {
                 for (int y = y0; y < y1; ++y) {
-                    int ty = std::min(tilesY - 1, y / tileH);
                     int r = y * w;
                     for (int x = 0; x < w; ++x) {
-                        int tx = std::min(tilesX - 1, x / tileW);
-                        int sx = std::clamp(x + shiftsX[ty][tx], 0, w - 1);
-                        int sy = std::clamp(y + shiftsY[ty][tx], 0, h - 1);
+                        int sx = std::clamp(x + fdx, 0, w - 1);
+                        int sy = std::clamp(y + fdy, 0, h - 1);
                         int sIdx = sy * w + sx;
                         int dIdx = r + x;
 
@@ -261,24 +270,25 @@ Java_com_avx_s21ultracam_NativeIsp_processMultiFrame(
             hist[std::clamp(yi, 0, 255)]++;
             sampled++;
         }
-        int p3 = 0, p97 = 255, acc = 0;
+        int p3 = 0, p99 = 255, acc = 0;
         for (int i = 0; i < 256; ++i) { acc += hist[i]; if (acc >= sampled * 0.03) { p3 = i; break; } }
         acc = 0;
-        for (int i = 255; i >= 0; --i) { acc += hist[i]; if (acc >= sampled * 0.03) { p97 = i; break; } }
+        for (int i = 255; i >= 0; --i) { acc += hist[i]; if (acc >= sampled * 0.01) { p99 = i; break; } }
 
-        float dhzMul = (dehazePct / 55.0f) * (isLandscape ? 1.25f : 1.0f);
-        float veil = dehazeOn ? clampf(p3 * lensDehaze * dhzMul, 0.0f, 44.0f) : 0.0f;
-        float span = std::max(115.0f, p97 - veil);
-        float shadowLift = nightMode ? 0.22f : (styleOrdinal == 0 ? 0.02f : (adaptiveHdr ? clampf((38 - p3) / 130.0f, 0.0f, 0.18f) : 0.0f));
+        float dhzMul = (dehazePct / 55.0f) * (isLandscape ? 1.15f : 0.85f);
+        float veil = dehazeOn ? clampf(p3 * lensDehaze * dhzMul, 0.0f, 28.0f) : 0.0f;
+        float span = std::max(165.0f, std::max(static_cast<float>(p99), 240.0f) - veil);
+        float shadowLift = nightMode ? 0.18f : (adaptiveHdr ? clampf((36 - p3) / 140.0f, 0.0f, 0.14f) : 0.0f);
 
         uint8_t lut[256];
         for (int i = 0; i < 256; ++i) {
             float v = dehazeOn ? ((i - veil) / span) : (i / 255.0f);
             v = clampf(v, 0.0f, 1.0f);
-            if (shadowLift > 0.0f) v += shadowLift * (1.0f - v) * (1.0f - v) * v * 2.2f;
-            if ((adaptiveHdr || nightMode) && v > 0.72f) {
-                float t = (v - 0.72f) / 0.28f;
-                v -= t * t * (nightMode ? 0.15f : 0.09f);
+            if (shadowLift > 0.0f) v += shadowLift * (1.0f - v) * (1.0f - v) * v * 2.0f;
+            // Smooth highlight roll-off shoulder to protect plates, skin & sky
+            if (v > 0.68f) {
+                float t = (v - 0.68f) / 0.32f;
+                v -= t * t * (nightMode ? 0.14f : 0.10f);
             }
             lut[i] = clampU8(v * 255.0f);
         }
@@ -411,15 +421,15 @@ Java_com_avx_s21ultracam_NativeIsp_processMultiFrame(
                 float dx = x - cx;
                 float r2 = (dx * dx + dy2) / maxDist2;
 
-                if (styleOrdinal == 0) { // LEICA
-                    r = sCurve(std::max(0.0f, r - 0.025f) / 0.975f, 1.32f * contrastMul);
-                    g = sCurve(std::max(0.0f, g - 0.025f) / 0.975f, 1.30f * contrastMul);
-                    b = sCurve(std::max(0.0f, b - 0.025f) / 0.975f, 1.28f * contrastMul);
+                if (styleOrdinal == 0) { // LEICA (refined v0.9.3: crisp blacks without blowout)
+                    r = sCurve(std::max(0.0f, r - 0.012f) / 0.988f, 1.12f * (0.85f + contrastMul * 0.15f));
+                    g = sCurve(std::max(0.0f, g - 0.012f) / 0.988f, 1.11f * (0.85f + contrastMul * 0.15f));
+                    b = sCurve(std::max(0.0f, b - 0.012f) / 0.988f, 1.10f * (0.85f + contrastMul * 0.15f));
                     float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-                    r = lum + (r - lum) * (1.10f * satUser) + (lum - 0.35f) * 0.032f;
-                    g = lum + (g - lum) * (1.04f * satUser);
-                    b = lum + (b - lum) * (1.00f * satUser) + (0.35f - lum) * 0.024f;
-                    float vig = 1.0f - r2 * (0.26f + vigUser * 0.24f);
+                    r = lum + (r - lum) * (1.04f * satUser) + (lum - 0.38f) * 0.018f;
+                    g = lum + (g - lum) * (1.02f * satUser);
+                    b = lum + (b - lum) * (1.00f * satUser) + (0.38f - lum) * 0.014f;
+                    float vig = 1.0f - r2 * (0.18f + vigUser * 0.20f);
                     r *= vig; g *= vig; b *= vig;
                 } else if (styleOrdinal == 1) { // KODAK
                     r = 0.050f + 0.91f * sCurve(r, 1.08f * contrastMul);
